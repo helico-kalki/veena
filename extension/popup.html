@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Veena</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="pop">
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo" id="brand-logo"></span>
+        <div class="brand-text">
+          <span class="brand-name">Veena</span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button class="iconbtn" id="btn-open-player" title="Open player" aria-label="Open player"></button>
+      </div>
+    </header>
+
+    <section class="page-card" id="page-card" aria-live="polite">
+      <div class="page-card-body" id="page-card-body">
+        <div class="page-thumb-wrap">
+          <img id="page-thumb" alt="" class="page-thumb" hidden>
+          <div id="page-thumb-fallback" class="page-thumb-fallback"></div>
+        </div>
+        <div class="page-meta">
+          <span class="eyebrow" id="page-eyebrow">On this page</span>
+          <div id="page-title" class="page-title">Looking for media…</div>
+          <div id="page-sub" class="page-sub"></div>
+          <div id="page-status" class="page-status" hidden></div>
+        </div>
+      </div>
+      <div id="page-empty" class="page-empty" hidden></div>
+    </section>
+
+    <section class="add-card" id="add-card">
+      <div class="add-head">
+        <span class="section-label" id="add-label">Add to playlist</span>
+        <div class="seg" id="mode-seg" hidden role="tablist" aria-label="What to add">
+          <button class="seg-btn" type="button" data-mode="track" role="tab">This track</button>
+          <button class="seg-btn" type="button" data-mode="playlist" role="tab">Whole playlist</button>
+        </div>
+      </div>
+      <div class="playlist-rows" id="playlist-rows" role="list"></div>
+      <div class="new-playlist" id="new-playlist">
+        <button class="new-row-btn" id="btn-new-playlist" type="button"><span class="plus-badge">+</span> New playlist…</button>
+        <form class="new-form" id="new-playlist-form" hidden>
+          <input id="new-playlist-name" type="text" maxlength="80" placeholder="Playlist name" autocomplete="off" spellcheck="false">
+          <button type="submit" class="btn primary small">Create &amp; add</button>
+          <button type="button" class="btn ghost small" id="btn-new-cancel">Cancel</button>
+        </form>
+      </div>
+    </section>
+
+    <label class="pref-row" for="pref-page-btn" title="Show the floating add button on supported media pages">
+      <span class="pref-label">Show “Add to Veena” button on pages</span>
+      <input type="checkbox" id="pref-page-btn" class="pref-check">
+    </label>
+
+    <div id="popup-toast" class="popup-toast" hidden role="status"></div>
+
+    <section class="mini" id="mini" hidden>
+      <img id="mini-art" class="mini-art" alt="" hidden>
+      <div class="mini-art-fallback" id="mini-art-fallback"></div>
+      <div class="mini-info" id="mini-info" title="Open player">
+        <div class="mini-title" id="mini-title"></div>
+        <div class="mini-sub" id="mini-sub"></div>
+      </div>
+      <div class="mini-controls">
+        <button class="iconbtn small" id="mini-shuffle" type="button" title="Shuffle"></button>
+        <button class="iconbtn small" id="mini-prev" type="button" title="Previous"></button>
+        <button class="iconbtn play" id="mini-toggle" type="button" title="Play / Pause"></button>
+        <button class="iconbtn small" id="mini-next" type="button" title="Next"></button>
+        <button class="iconbtn small repeat-btn" id="mini-repeat" type="button" title="Repeat"></button>
+      </div>
+    </section>
+  </div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

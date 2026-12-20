@@ -1,0 +1,2140 @@
+//! Playlist and playback-queue engine. All mutations happen here (in Rust).
+
+use crate::model::*;
+use crate::parse::{self, clean_text, ParsedPlaylist, ParsedTrack};
+use crate::rng::{shuffle, Rng};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+
+pub struct Engine {
+    pub state: State,
+    pub rng: Rng,
+}
+
+fn clean_opt(v: Option<&str>) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn now_u64(v: Option<&Value>) -> u64 {
+    v.and_then(Value::as_u64).unwrap_or(0)
+}
+
+fn timestamp(data: &Value) -> u64 {
+    now_u64(data.get("now"))
+}
+
+fn id_suffix(id: &str) -> u64 {
+    id.rsplit('_')
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+fn str_field<'a>(data: &'a Value, key: &str) -> Option<&'a str> {
+    data.get(key).and_then(Value::as_str)
+}
+
+fn json_state(state: &State) -> Value {
+    json!({ "state": state })
+}
+
+/// Playlist and track pictures must be http(s) links or small embedded images.
+fn valid_image_url(value: &str) -> bool {
+    let t = value.trim();
+    if t.starts_with("http://") || t.starts_with("https://") {
+        return true;
+    }
+    let lower = t.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("data:image/") {
+        if t.len() > 3_000_000 {
+            return false;
+        }
+        return rest.starts_with("png;base64,")
+            || rest.starts_with("jpeg;base64,")
+            || rest.starts_with("jpg;base64,")
+            || rest.starts_with("webp;base64,")
+            || rest.starts_with("gif;base64,");
+    }
+    false
+}
+
+impl Engine {
+    pub fn new(state: State, seed: u64) -> Self {
+        let mut engine = Self {
+            state,
+            rng: Rng::new(seed),
+        };
+        engine.normalize();
+        engine
+    }
+
+    fn normalize(&mut self) {
+        self.state.version = STATE_VERSION;
+        // Drop invalid groups, repair names and keep group names unique.
+        let mut seen_groups: HashSet<String> = HashSet::new();
+        let mut valid_names: Vec<String> = Vec::new();
+        let mut cleaned_groups: Vec<PlaylistGroup> = Vec::new();
+        for mut group in std::mem::take(&mut self.state.playlist_groups) {
+            let id = group.id.trim().to_string();
+            if id.is_empty() || !seen_groups.insert(id.clone()) {
+                continue;
+            }
+            let base = clean_text(&group.name);
+            let base = if base.is_empty() { "New Group".to_string() } else { base };
+            let mut name = base.clone();
+            let mut n = 2u32;
+            while valid_names.iter().any(|x| x.eq_ignore_ascii_case(&name)) {
+                name = format!("{} ({})", base, n);
+                n += 1;
+            }
+            valid_names.push(name.clone());
+            group.id = id;
+            group.name = name;
+            cleaned_groups.push(group);
+        }
+        self.state.playlist_groups = cleaned_groups;
+        let valid_groups: HashSet<String> = self.state.playlist_groups.iter().map(|g| g.id.clone()).collect();
+        for pl in &mut self.state.playlists {
+            if pl.group_id.as_deref().map(|g| !valid_groups.contains(g)).unwrap_or(false) {
+                pl.group_id = None;
+            }
+        }
+        for pl in &mut self.state.playlists {
+            if let Some(t) = &pl.thumbnail {
+                if !valid_image_url(t) {
+                    pl.thumbnail = None;
+                }
+            }
+            for it in &mut pl.items {
+                if let Some(t) = &it.thumbnail {
+                    if !valid_image_url(t) {
+                        it.thumbnail = None;
+                    }
+                }
+            }
+        }
+        if !self.state.settings.volume.is_finite() {
+            self.state.settings.volume = 0.8;
+        }
+        self.state.settings.volume = self.state.settings.volume.clamp(0.0, 1.0);
+        if !matches!(self.state.queue.repeat.as_str(), "off" | "all" | "one") {
+            self.state.queue.repeat = "off".to_string();
+        }
+        if !self.state.settings.sidebar_width.is_finite() {
+            self.state.settings.sidebar_width = 236.0;
+        }
+        self.state.settings.sidebar_width = self.state.settings.sidebar_width.clamp(180.0, 460.0).round();
+        if !self.state.settings.queue_width.is_finite() {
+            self.state.settings.queue_width = 304.0;
+        }
+        self.state.settings.queue_width = self.state.settings.queue_width.clamp(200.0, 520.0).round();
+
+        // Ensure generated ids never collide with loaded ids.
+        let mut max_seen = 0u64;
+        for pl in &self.state.playlists {
+            max_seen = max_seen.max(id_suffix(&pl.id));
+            for it in &pl.items {
+                max_seen = max_seen.max(id_suffix(&it.id));
+            }
+        }
+        for rec in &self.state.history {
+            max_seen = max_seen.max(id_suffix(&rec.id));
+        }
+        for group in &self.state.playlist_groups {
+            max_seen = max_seen.max(id_suffix(&group.id));
+        }
+        if self.state.next_id <= max_seen {
+            self.state.next_id = max_seen;
+        }
+
+        // Keep history sane even if storage was edited or came from an older build.
+        for rec in &mut self.state.history {
+            if !rec.listened_seconds.is_finite() || rec.listened_seconds < 0.0 {
+                rec.listened_seconds = 0.0;
+            }
+            rec.hour %= 24;
+            rec.weekday %= 7;
+            if rec.id.trim().is_empty() {
+                self.state.next_id += 1;
+                rec.id = format!("hr_{}", self.state.next_id);
+            }
+        }
+        let max_history = 5000usize;
+        if self.state.history.len() > max_history {
+            let excess = self.state.history.len() - max_history;
+            self.state.history.drain(0..excess);
+        }
+
+        let valid_ids: HashSet<String> = self.state.playlists.iter().map(|p| p.id.clone()).collect();
+        if let Some(active) = &self.state.active_playlist_id {
+            if !valid_ids.contains(active) {
+                self.state.active_playlist_id = None;
+            }
+        }
+        if let Some(last) = &self.state.settings.last_playlist_id {
+            if !valid_ids.contains(last) {
+                self.state.settings.last_playlist_id = None;
+            }
+        }
+        if let Some(last) = &self.state.settings.last_target_playlist_id {
+            if !valid_ids.contains(last) {
+                self.state.settings.last_target_playlist_id = None;
+            }
+        }
+        if self.state.active_playlist_id.is_none() {
+            self.state.active_playlist_id = self
+                .state
+                .settings
+                .last_playlist_id
+                .clone()
+                .or_else(|| self.state.playlists.first().map(|p| p.id.clone()));
+        }
+        self.sync_queue();
+    }
+
+    fn new_id(&mut self, prefix: &str) -> String {
+        self.state.next_id += 1;
+        format!("{}_{}", prefix, self.state.next_id)
+    }
+
+    pub fn snapshot(&self) -> Value {
+        json_state(&self.state)
+    }
+
+    /// Keep added-to-queue tracks valid. Standalone search tracks stay valid without a playlist.
+    fn sync_queue_extra(&mut self) {
+        let valid_extra: HashSet<(String, String)> = self
+            .state
+            .playlists
+            .iter()
+            .flat_map(|p| {
+                p.items
+                    .iter()
+                    .map(move |i| (p.id.clone(), i.id.clone()))
+            })
+            .collect();
+        let current_extra_entry = self
+            .state
+            .queue
+            .current_extra
+            .and_then(|i| self.state.queue.extra.get(i).cloned());
+        let old_extra_index = self.state.queue.current_extra;
+        self.state.queue.extra.retain(|e| {
+            e.item.is_some()
+                || valid_extra.contains(&(e.playlist_id.clone(), e.item_id.clone()))
+        });
+        if let Some(entry) = current_extra_entry {
+            if let Some(pos) = self.state.queue.extra.iter().position(|e| e == &entry) {
+                self.state.queue.current_extra = Some(pos);
+            } else if self.state.queue.extra.is_empty() {
+                self.state.queue.current_extra = None;
+            } else {
+                let old = old_extra_index.unwrap_or(0);
+                self.state.queue.current_extra = Some(old.min(self.state.queue.extra.len() - 1));
+            }
+        }
+    }
+
+    /// Keep the queue consistent with the playlist it was built from.
+    pub fn sync_queue(&mut self) {
+        let Some(playlist_id) = self.state.queue.playlist_id.clone() else {
+            self.state.queue.item_ids.clear();
+            self.state.queue.current = None;
+            self.sync_queue_extra();
+            if self.state.queue.extra.is_empty() {
+                self.state.queue.current_extra = None;
+                self.state.queue.is_playing = false;
+                self.state.queue.next_up = None;
+            } else if self.state.queue.current_extra.is_none() {
+                self.state.queue.current_extra = Some(0);
+            }
+            return;
+        };
+        let Some(pl) = self.state.playlist(&playlist_id) else {
+            let repeat = self.state.queue.repeat.clone();
+            let shuffle_pref = self.state.queue.shuffle;
+            self.state.queue = QueueState {
+                repeat,
+                shuffle: shuffle_pref,
+                ..QueueState::default()
+            };
+            return;
+        };
+
+        let prev_current_id: Option<String> = self
+            .state
+            .queue
+            .current
+            .and_then(|i| self.state.queue.item_ids.get(i).cloned());
+        let playlist_ids: Vec<String> = pl.items.iter().map(|i| i.id.clone()).collect();
+
+        if !self.state.queue.shuffle {
+            let cur_idx = prev_current_id
+                .as_ref()
+                .and_then(|cid| playlist_ids.iter().position(|id| id == cid));
+            let old_current = self.state.queue.current;
+            self.state.queue.item_ids = playlist_ids;
+            let len = self.state.queue.item_ids.len();
+            self.state.queue.current = match cur_idx {
+                Some(i) => Some(i),
+                None => {
+                    if len == 0 {
+                        None
+                    } else {
+                        old_current.map(|c| c.min(len - 1)).or(Some(0))
+                    }
+                }
+            };
+        } else {
+            let playlist_set: HashSet<&str> = playlist_ids.iter().map(|s| s.as_str()).collect();
+            let was_empty = self.state.queue.item_ids.is_empty();
+            let mut new_ids: Vec<String> = self
+                .state
+                .queue
+                .item_ids
+                .iter()
+                .filter(|id| playlist_set.contains(id.as_str()))
+                .cloned()
+                .collect();
+            let in_queue: HashSet<String> = new_ids.iter().cloned().collect();
+            for id in &playlist_ids {
+                if !in_queue.contains(id) {
+                    new_ids.push(id.clone());
+                }
+            }
+            if was_empty {
+                new_ids = playlist_ids;
+            }
+            let cur_idx = prev_current_id
+                .as_ref()
+                .and_then(|cid| new_ids.iter().position(|id| id == cid));
+            let old_current = self.state.queue.current;
+            let len = new_ids.len();
+            self.state.queue.current = match cur_idx {
+                Some(i) => Some(i),
+                None => {
+                    if len == 0 {
+                        None
+                    } else {
+                        old_current.map(|c| c.min(len - 1)).or(Some(0))
+                    }
+                }
+            };
+            self.state.queue.item_ids = new_ids;
+        }
+
+        // Drop a queued "Play next" target if its playlist or track was removed.
+        let pending_ok = match &self.state.queue.next_up {
+            Some(p) => self.state.playlists.iter().any(|pl| {
+                pl.id == p.playlist_id
+                    && match &p.start_item_id {
+                        Some(iid) => pl.items.iter().any(|i| &i.id == iid),
+                        None => !pl.items.is_empty(),
+                    }
+            }),
+            None => true,
+        };
+        if !pending_ok {
+            self.state.queue.next_up = None;
+        }
+
+        self.sync_queue_extra();
+
+        let base_empty = self.state.queue.item_ids.is_empty();
+        let extra_empty = self.state.queue.extra.is_empty();
+        if base_empty && extra_empty {
+            self.state.queue.item_ids.clear();
+            self.state.queue.current = None;
+            self.state.queue.current_extra = None;
+            self.state.queue.is_playing = false;
+        } else if base_empty {
+            self.state.queue.current = None;
+            if self.state.queue.current_extra.is_none() {
+                self.state.queue.current_extra = Some(0);
+            }
+        } else if self.state.queue.current.is_none() && self.state.queue.current_extra.is_none() {
+            self.state.queue.current = Some(0);
+        }
+    }
+
+    fn remember_current(&mut self) {
+        if let Some(k) = self.state.queue.current_extra {
+            if let Some(entry) = self.state.queue.extra.get(k).cloned() {
+                self.state.settings.last_item_id = Some(entry.item_id);
+                if !entry.playlist_id.is_empty() {
+                    self.state.settings.last_playlist_id = Some(entry.playlist_id);
+                }
+                return;
+            }
+        }
+        if let Some(pl_id) = self.state.queue.playlist_id.clone() {
+            if let Some(cur) = self.state.queue.current {
+                if let Some(item_id) = self.state.queue.item_ids.get(cur).cloned() {
+                    self.state.settings.last_item_id = Some(item_id);
+                    self.state.settings.last_playlist_id = Some(pl_id);
+                }
+            }
+        }
+    }
+
+    fn unique_playlist_name(&self, desired: &str, ignore_id: Option<&str>) -> String {
+        let base_raw = desired.trim();
+        let base = if base_raw.is_empty() { "New Playlist" } else { base_raw };
+        let exists = |name: &str| {
+            self.state
+                .playlists
+                .iter()
+                .any(|p| Some(p.id.as_str()) != ignore_id && p.name.eq_ignore_ascii_case(name))
+        };
+        if !exists(base) {
+            return base.to_string();
+        }
+        let mut i = 2u32;
+        loop {
+            let candidate = format!("{} ({})", base, i);
+            if !exists(&candidate) {
+                return candidate;
+            }
+            i += 1;
+            if i > 10_000 {
+                return format!("{} {}", base, i);
+            }
+        }
+    }
+
+    fn unique_group_name(&self, desired: &str, ignore_id: Option<&str>) -> String {
+        let base_raw = desired.trim();
+        let base = if base_raw.is_empty() { "New Group" } else { base_raw };
+        let exists = |name: &str| {
+            self.state
+                .playlist_groups
+                .iter()
+                .any(|g| Some(g.id.as_str()) != ignore_id && g.name.eq_ignore_ascii_case(name))
+        };
+        if !exists(base) {
+            return base.to_string();
+        }
+        let mut i = 2u32;
+        loop {
+            let candidate = format!("{} ({})", base, i);
+            if !exists(&candidate) {
+                return candidate;
+            }
+            i += 1;
+            if i > 10_000 {
+                return format!("{} {}", base, i);
+            }
+        }
+    }
+
+    fn group_exists(&self, id: &str) -> bool {
+        self.state.playlist_groups.iter().any(|g| g.id == id)
+    }
+
+    // -----------------------------------------------------------------------
+    // Playlists
+    // -----------------------------------------------------------------------
+
+    pub fn create_playlist(&mut self, data: &Value) -> Result<Value, String> {
+        let now = timestamp(data);
+        let desired = clean_text(str_field(data, "name").unwrap_or(""));
+        let name = self.unique_playlist_name(&desired, None);
+        let id = self.new_id("pl");
+        let group_id = clean_opt(str_field(data, "groupId")).filter(|g| self.group_exists(g));
+        let pl = Playlist {
+            id: id.clone(),
+            name,
+            description: clean_text(str_field(data, "description").unwrap_or("")),
+            thumbnail: clean_opt(str_field(data, "thumbnail")),
+            source: clean_opt(str_field(data, "source")),
+            source_url: clean_opt(str_field(data, "sourceUrl")),
+            group_id,
+            created_at: now,
+            updated_at: now,
+            items: Vec::new(),
+        };
+        self.state.playlists.push(pl);
+        let activate = data.get("activate").and_then(Value::as_bool).unwrap_or(true);
+        if activate {
+            self.state.active_playlist_id = Some(id.clone());
+            self.state.settings.last_playlist_id = Some(id.clone());
+        }
+        let mut out = json_state(&self.state);
+        out["playlistId"] = json!(id);
+        Ok(out)
+    }
+
+    // -----------------------------------------------------------------------
+    // Playlist groups
+    // -----------------------------------------------------------------------
+
+    pub fn create_group(&mut self, data: &Value) -> Result<Value, String> {
+        let now = timestamp(data);
+        let desired = clean_text(str_field(data, "name").unwrap_or(""));
+        if desired.is_empty() {
+            return Err("Group name is required".into());
+        }
+        let name = self.unique_group_name(&desired, None);
+        let id = self.new_id("grp");
+        self.state.playlist_groups.push(PlaylistGroup {
+            id: id.clone(),
+            name: name.clone(),
+            created_at: now,
+        });
+        let mut out = json_state(&self.state);
+        out["groupId"] = json!(id);
+        out["name"] = json!(name);
+        Ok(out)
+    }
+
+    pub fn rename_group(&mut self, data: &Value) -> Result<Value, String> {
+        let id = str_field(data, "id").unwrap_or("").to_string();
+        let desired = clean_text(str_field(data, "name").unwrap_or(""));
+        if desired.is_empty() {
+            return Err("Group name is required".into());
+        }
+        let name = self.unique_group_name(&desired, Some(&id));
+        let Some(group) = self.state.playlist_groups.iter_mut().find(|g| g.id == id) else {
+            return Err("Group not found".into());
+        };
+        group.name = name;
+        Ok(json_state(&self.state))
+    }
+
+    pub fn delete_group(&mut self, data: &Value) -> Result<Value, String> {
+        let id = str_field(data, "id").unwrap_or("").to_string();
+        let before = self.state.playlist_groups.len();
+        self.state.playlist_groups.retain(|g| g.id != id);
+        if self.state.playlist_groups.len() == before {
+            return Err("Group not found".into());
+        }
+        for pl in &mut self.state.playlists {
+            if pl.group_id.as_deref() == Some(id.as_str()) {
+                pl.group_id = None;
+            }
+        }
+        Ok(json_state(&self.state))
+    }
+
+    pub fn set_playlist_group(&mut self, data: &Value) -> Result<Value, String> {
+        let id = str_field(data, "id").unwrap_or("").to_string();
+        let now = timestamp(data);
+        let group_id = clean_opt(str_field(data, "groupId"));
+        if let Some(gid) = &group_id {
+            if !self.group_exists(gid) {
+                return Err("Group not found".into());
+            }
+        }
+        let Some(pl) = self.state.playlist_mut(&id) else {
+            return Err("Playlist not found".into());
+        };
+        pl.group_id = group_id;
+        pl.updated_at = now;
+        Ok(json_state(&self.state))
+    }
+
+    pub fn move_playlist(&mut self, data: &Value) -> Result<Value, String> {
+        let from = data.get("from").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
+        let to = data.get("to").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
+        let len = self.state.playlists.len();
+        if from >= len || to >= len {
+            return Err("Move index out of range".into());
+        }
+        let pl = self.state.playlists.remove(from);
+        self.state.playlists.insert(to, pl);
+        Ok(json_state(&self.state))
+    }
+
+    pub fn rename_playlist(&mut self, data: &Value) -> Result<Value, String> {
+        let id = str_field(data, "id").unwrap_or("");
+        let now = timestamp(data);
+        let desired = clean_text(str_field(data, "name").unwrap_or(""));
+        let desired = if desired.is_empty() {
+            "Untitled Playlist".to_string()
+        } else {
+            desired
+        };
+        let name = self.unique_playlist_name(&desired, Some(id));
+        let Some(pl) = self.state.playlist_mut(id) else {
+            return Err("Playlist not found".into());
+        };
+        pl.name = name;
+        pl.updated_at = now;
+        Ok(json_state(&self.state))
+    }
+
+    pub fn set_playlist_thumbnail(&mut self, data: &Value) -> Result<Value, String> {
+        let id = str_field(data, "id").unwrap_or("").to_string();
+        let now = timestamp(data);
+        let thumbnail: Option<String> = match data.get("thumbnail") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => {
+                let t = s.trim().to_string();
+                if t.is_empty() {
+                    None
+                } else {
+                    if !valid_image_url(&t) {
+                        return Err("Picture must be an http(s) link or an image file".into());
+                    }
+                    Some(t)
+                }
+            }
+            _ => return Err("Invalid picture value".into()),
+        };
+        let Some(pl) = self.state.playlist_mut(&id) else {
+            return Err("Playlist not found".into());
+        };
+        pl.thumbnail = thumbnail;
+        pl.updated_at = now;
+        Ok(json_state(&self.state))
+    }
+
+    /// Mark or unmark a direct-file track for offline playback.
+    pub fn set_item_offline(&mut self, data: &Value) -> Result<Value, String> {
+        let playlist_id = str_field(data, "playlistId").unwrap_or("").to_string();
+        let item_id = str_field(data, "itemId").unwrap_or("").to_string();
+        let offline = data.get("offline").and_then(Value::as_bool).unwrap_or(false);
+        let Some(pl) = self.state.playlist_mut(&playlist_id) else {
+            return Err("Playlist not found".into());
+        };
+        let Some(item) = pl.items.iter_mut().find(|i| i.id == item_id) else {
+            return Err("Item not found".into());
+        };
+        if offline {
+            let url = item
+                .play_url
+                .as_deref()
+                .filter(|u| !u.is_empty())
+                .unwrap_or(item.url.as_str());
+            let direct_ok = item.source == "direct"
+                && (url.starts_with("http://") || url.starts_with("https://"));
+            if !direct_ok {
+                return Err("Offline copies are only available for direct audio and video links".into());
+            }
+        }
+        item.offline = offline;
+        Ok(json_state(&self.state))
+    }
+
+    /// Import a Veena data export: merge into the library or replace it.
+    pub fn import_data(&mut self, data: &Value) -> Result<Value, String> {
+        let raw = data
+            .get("state")
+            .cloned()
+            .or_else(|| data.get("data").cloned())
+            .unwrap_or(Value::Null);
+        if !raw.is_object() {
+            return Err("This file is not a Veena data export".into());
+        }
+        let mode = str_field(data, "mode").unwrap_or("replace").to_lowercase();
+        if mode == "merge" {
+            return self.merge_import(&raw, timestamp(data));
+        }
+        let imported: State =
+            serde_json::from_value(raw).map_err(|_| "This file is not a Veena data export".to_string())?;
+        self.state = imported;
+        self.normalize();
+        // Offline files live only in this browser profile; imported items are not cached.
+        for pl in &mut self.state.playlists {
+            for item in &mut pl.items {
+                item.offline = false;
+            }
+        }
+        for entry in &mut self.state.queue.extra {
+            if let Some(item) = &mut entry.item {
+                item.offline = false;
+            }
+        }
+        // Imported playback never starts by itself.
+        self.state.queue.is_playing = false;
+        self.state.queue.next_up = None;
+        let playlists = self.state.playlists.len();
+        let tracks: usize = self.state.playlists.iter().map(|p| p.items.len()).sum();
+        let history = self.state.history.len();
+        let mut out = json_state(&self.state);
+        out["mode"] = json!("replace");
+        out["playlists"] = json!(playlists);
+        out["tracks"] = json!(tracks);
+        out["history"] = json!(history);
+        Ok(out)
+    }
+
+    /// Merge imported playlists and songs into the current library without
+    /// removing or overwriting current data. Playlists with the same name get
+    /// the missing songs appended; other playlists are added as new playlists.
+    pub fn merge_import(&mut self, raw: &Value, now: u64) -> Result<Value, String> {
+        let imported: State =
+            serde_json::from_value(raw.clone()).map_err(|_| "This file is not a Veena data export".to_string())?;
+        let mut added_playlists = 0usize;
+        let mut merged_playlists = 0usize;
+        let mut added_tracks = 0usize;
+        let mut skipped_tracks = 0usize;
+
+        // Bring across playlist groups by name so imported playlists keep their folders.
+        let mut group_map: HashMap<String, String> = HashMap::new();
+        for imp_group in &imported.playlist_groups {
+            let gname = clean_text(&imp_group.name);
+            if gname.is_empty() || imp_group.id.trim().is_empty() {
+                continue;
+            }
+            let existing = self
+                .state
+                .playlist_groups
+                .iter()
+                .find(|g| g.name.eq_ignore_ascii_case(&gname))
+                .map(|g| g.id.clone());
+            let gid = match existing {
+                Some(id) => id,
+                None => {
+                    let id = self.new_id("grp");
+                    let unique = self.unique_group_name(&gname, None);
+                    self.state.playlist_groups.push(PlaylistGroup {
+                        id: id.clone(),
+                        name: unique,
+                        created_at: if imp_group.created_at > 0 { imp_group.created_at } else { now },
+                    });
+                    id
+                }
+            };
+            group_map.insert(imp_group.id.clone(), gid);
+        }
+
+        for imp_pl in imported.playlists {
+            let desired = clean_text(&imp_pl.name);
+            let desired = if desired.is_empty() { "Imported Playlist".to_string() } else { desired };
+            let imported_group = imp_pl
+                .group_id
+                .as_ref()
+                .and_then(|gid| group_map.get(gid).cloned());
+            let existing_idx = self
+                .state
+                .playlists
+                .iter()
+                .position(|p| p.name.eq_ignore_ascii_case(&desired));
+            let mut seen: HashSet<(String, String)> = existing_idx
+                .and_then(|idx| self.state.playlists.get(idx))
+                .map(|p| {
+                    p.items
+                        .iter()
+                        .map(|i| (i.source.clone(), i.source_id.to_lowercase()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut pending: Vec<Item> = Vec::new();
+            for raw_item in &imp_pl.items {
+                let input = ItemInput {
+                    title: Some(raw_item.title.clone()),
+                    artist: Some(raw_item.artist.clone()),
+                    album: raw_item.album.clone(),
+                    duration: raw_item.duration,
+                    thumbnail: raw_item.thumbnail.clone(),
+                    source: Some(raw_item.source.clone()),
+                    source_id: Some(raw_item.source_id.clone()),
+                    url: Some(raw_item.url.clone()),
+                    play_url: raw_item.play_url.clone(),
+                    kind: Some(raw_item.kind.clone()),
+                };
+                let id = self.new_id("it");
+                let Ok(item) = parse::normalize_item_input(&input, id, now) else {
+                    skipped_tracks += 1;
+                    continue;
+                };
+                let key = (item.source.clone(), item.source_id.to_lowercase());
+                if !seen.insert(key) {
+                    skipped_tracks += 1;
+                    continue;
+                }
+                pending.push(item);
+            }
+            if let Some(idx) = existing_idx {
+                if self.state.playlists[idx].group_id.is_none() && imported_group.is_some() {
+                    self.state.playlists[idx].group_id = imported_group.clone();
+                }
+                if !pending.is_empty() {
+                    let added_here = pending.len();
+                    let pl = &mut self.state.playlists[idx];
+                    pl.items.extend(pending);
+                    pl.updated_at = now;
+                    added_tracks += added_here;
+                }
+                merged_playlists += 1;
+            } else {
+                let id = self.new_id("pl");
+                let name = self.unique_playlist_name(&desired, None);
+                let description = clean_text(&imp_pl.description);
+                let thumbnail = imp_pl.thumbnail.filter(|t| valid_image_url(t));
+                let source_url = imp_pl
+                    .source_url
+                    .filter(|u| u.starts_with("http://") || u.starts_with("https://"));
+                let added_here = pending.len();
+                added_tracks += added_here;
+                added_playlists += 1;
+                self.state.playlists.push(Playlist {
+                    id,
+                    name,
+                    description,
+                    thumbnail,
+                    source: imp_pl.source,
+                    source_url,
+                    group_id: imported_group,
+                    created_at: if imp_pl.created_at > 0 { imp_pl.created_at } else { now },
+                    updated_at: now,
+                    items: pending,
+                });
+            }
+        }
+
+        self.normalize();
+        let mut out = json_state(&self.state);
+        out["mode"] = json!("merge");
+        out["addedPlaylists"] = json!(added_playlists);
+        out["mergedPlaylists"] = json!(merged_playlists);
+        out["addedTracks"] = json!(added_tracks);
+        out["skippedTracks"] = json!(skipped_tracks);
+        Ok(out)
+    }
+
+    pub fn delete_playlist(&mut self, data: &Value) -> Result<Value, String> {
+        let id = str_field(data, "id").unwrap_or("").to_string();
+        let before = self.state.playlists.len();
+        self.state.playlists.retain(|p| p.id != id);
+        if self.state.playlists.len() == before {
+            return Err("Playlist not found".into());
+        }
+        if self.state.active_playlist_id.as_deref() == Some(id.as_str()) {
+            self.state.active_playlist_id = self
+                .state
+                .settings
+                .last_playlist_id
+                .clone()
+                .filter(|p| p != &id)
+                .or_else(|| self.state.playlists.first().map(|p| p.id.clone()));
+            if let Some(active) = &self.state.active_playlist_id {
+                if self.state.playlist(active).is_none() {
+                    self.state.active_playlist_id = self.state.playlists.first().map(|p| p.id.clone());
+                }
+            }
+        }
+        if self.state.settings.last_playlist_id.as_deref() == Some(id.as_str()) {
+            self.state.settings.last_playlist_id = None;
+        }
+        if self.state.settings.last_target_playlist_id.as_deref() == Some(id.as_str()) {
+            self.state.settings.last_target_playlist_id = None;
+        }
+        if self.state.queue.playlist_id.as_deref() == Some(id.as_str()) {
+            self.state.queue.playlist_id = None;
+            self.state.queue.item_ids.clear();
+            self.state.queue.current = None;
+            self.state.queue.is_playing = false;
+        }
+        self.sync_queue();
+        Ok(json_state(&self.state))
+    }
+
+    pub fn set_active(&mut self, data: &Value) -> Result<Value, String> {
+        let id = str_field(data, "id").unwrap_or("");
+        if self.state.playlist(id).is_none() {
+            return Err("Playlist not found".into());
+        }
+        self.state.active_playlist_id = Some(id.to_string());
+        self.state.settings.last_playlist_id = Some(id.to_string());
+        Ok(json_state(&self.state))
+    }
+
+    pub fn sort_playlist(&mut self, data: &Value) -> Result<Value, String> {
+        let id = str_field(data, "id").unwrap_or("").to_string();
+        let by = str_field(data, "by").unwrap_or("title").to_lowercase();
+        let now = timestamp(data);
+        let Some(pl) = self.state.playlist_mut(&id) else {
+            return Err("Playlist not found".into());
+        };
+        match by.as_str() {
+            "title" => pl.items.sort_by(|a, b| {
+                a.title
+                    .to_lowercase()
+                    .cmp(&b.title.to_lowercase())
+                    .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()))
+            }),
+            "artist" => pl.items.sort_by(|a, b| {
+                a.artist
+                    .to_lowercase()
+                    .cmp(&b.artist.to_lowercase())
+                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            }),
+            "duration" => pl.items.sort_by(|a, b| {
+                let da = a.duration.unwrap_or(f64::INFINITY);
+                let db = b.duration.unwrap_or(f64::INFINITY);
+                da.partial_cmp(&db)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            }),
+            "added" => pl.items.sort_by(|a, b| {
+                b.added_at
+                    .cmp(&a.added_at)
+                    .then_with(|| b.id.cmp(&a.id))
+            }),
+            other => return Err(format!("Unknown sort order: {}", other)),
+        }
+        pl.updated_at = now;
+        self.sync_queue();
+        Ok(json_state(&self.state))
+    }
+
+    /// Restore a previous track order (used by "Undo sort").
+    pub fn restore_order(&mut self, data: &Value) -> Result<Value, String> {
+        let now = timestamp(data);
+        let id = str_field(data, "id").unwrap_or("").to_string();
+        let order: Vec<String> = data
+            .get("itemIds")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        let Some(pl) = self.state.playlist_mut(&id) else {
+            return Err("Playlist not found".into());
+        };
+        if order.is_empty() && !pl.items.is_empty() {
+            return Err("No item order to restore".into());
+        }
+        let mut remaining = std::mem::take(&mut pl.items);
+        let mut rebuilt = Vec::with_capacity(remaining.len());
+        for wanted in &order {
+            if let Some(pos) = remaining.iter().position(|i| &i.id == wanted) {
+                rebuilt.push(remaining.remove(pos));
+            }
+        }
+        // Keep items added after the snapshot (new tracks stay at the end).
+        rebuilt.extend(remaining);
+        pl.items = rebuilt;
+        pl.updated_at = now;
+        self.sync_queue();
+        Ok(json_state(&self.state))
+    }
+
+    // -----------------------------------------------------------------------
+    // Items
+    // -----------------------------------------------------------------------
+
+    fn add_inputs_to_playlist(
+        &mut self,
+        playlist_id: &str,
+        inputs: Vec<ItemInput>,
+        dedupe: bool,
+        now: u64,
+    ) -> Result<(usize, usize, Vec<String>), String> {
+        let Some(idx) = self.state.playlists.iter().position(|p| p.id == playlist_id) else {
+            return Err("Playlist not found".into());
+        };
+        let mut seen: HashSet<(String, String)> = self.state.playlists[idx]
+            .items
+            .iter()
+            .map(|i| (i.source.clone(), i.source_id.to_lowercase()))
+            .collect();
+        let mut added = 0usize;
+        let mut skipped = 0usize;
+        let mut item_ids: Vec<String> = Vec::new();
+        for input in inputs {
+            let id = self.new_id("it");
+            let item = match parse::normalize_item_input(&input, id.clone(), now) {
+                Ok(item) => item,
+                Err(e) => return Err(e),
+            };
+            let key = (item.source.clone(), item.source_id.to_lowercase());
+            if dedupe && !seen.insert(key) {
+                skipped += 1;
+                continue;
+            }
+            self.state.playlists[idx].items.push(item);
+            item_ids.push(id);
+            added += 1;
+        }
+        if added > 0 {
+            self.state.playlists[idx].updated_at = now;
+        }
+        Ok((added, skipped, item_ids))
+    }
+
+    pub fn add_items(&mut self, data: &Value) -> Result<Value, String> {
+        let now = timestamp(data);
+        let playlist_id = str_field(data, "playlistId")
+            .map(str::to_string)
+            .or_else(|| self.state.active_playlist_id.clone())
+            .ok_or_else(|| "No playlist selected".to_string())?;
+        if self.state.playlist(&playlist_id).is_none() {
+            return Err("Playlist not found".into());
+        }
+        let items_val = data.get("items").cloned().unwrap_or(Value::Null);
+        let inputs: Vec<ItemInput> = if items_val.is_array() {
+            serde_json::from_value(items_val).map_err(|e| format!("Invalid items: {}", e))?
+        } else if items_val.is_object() {
+            vec![serde_json::from_value(items_val).map_err(|e| format!("Invalid item: {}", e))?]
+        } else {
+            Vec::new()
+        };
+        let dedupe = data.get("dedupe").and_then(Value::as_bool).unwrap_or(true);
+        let (added, skipped, item_ids) = self.add_inputs_to_playlist(&playlist_id, inputs, dedupe, now)?;
+        if added > 0 {
+            // Adding items must not change the playlist that is open in the player.
+            self.state.settings.last_target_playlist_id = Some(playlist_id.clone());
+            self.sync_queue();
+        }
+        let mut out = json_state(&self.state);
+        out["added"] = json!(added);
+        out["skipped"] = json!(skipped);
+        out["itemIds"] = json!(item_ids);
+        Ok(out)
+    }
+
+    pub fn remove_item(&mut self, data: &Value) -> Result<Value, String> {
+        let now = timestamp(data);
+        let playlist_id = str_field(data, "playlistId").unwrap_or("").to_string();
+        let item_id = str_field(data, "itemId").unwrap_or("").to_string();
+        let Some(pl) = self.state.playlist_mut(&playlist_id) else {
+            return Err("Playlist not found".into());
+        };
+        let before = pl.items.len();
+        pl.items.retain(|i| i.id != item_id);
+        if pl.items.len() == before {
+            return Err("Item not found".into());
+        }
+        pl.updated_at = now;
+        self.sync_queue();
+        Ok(json_state(&self.state))
+    }
+
+    pub fn move_item(&mut self, data: &Value) -> Result<Value, String> {
+        let now = timestamp(data);
+        let playlist_id = str_field(data, "playlistId").unwrap_or("").to_string();
+        let from = data.get("from").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
+        let to = data.get("to").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
+        let Some(pl) = self.state.playlist_mut(&playlist_id) else {
+            return Err("Playlist not found".into());
+        };
+        let len = pl.items.len();
+        if from >= len || to >= len {
+            return Err("Move index out of range".into());
+        }
+        let item = pl.items.remove(from);
+        pl.items.insert(to, item);
+        pl.updated_at = now;
+        self.sync_queue();
+        Ok(json_state(&self.state))
+    }
+
+    pub fn clear_items(&mut self, data: &Value) -> Result<Value, String> {
+        let now = timestamp(data);
+        let playlist_id = str_field(data, "playlistId").unwrap_or("").to_string();
+        let Some(pl) = self.state.playlist_mut(&playlist_id) else {
+            return Err("Playlist not found".into());
+        };
+        pl.items.clear();
+        pl.updated_at = now;
+        self.sync_queue();
+        Ok(json_state(&self.state))
+    }
+
+    // -----------------------------------------------------------------------
+    // Imports (YouTube / YouTube Music / SoundCloud) handled by Rust parsers
+    // -----------------------------------------------------------------------
+
+    pub fn import_youtube(&mut self, data: &Value) -> Result<Value, String> {
+        let now = timestamp(data);
+        let raw = data.get("raw").cloned().unwrap_or(Value::Null);
+        let expected = str_field(data, "expectedListId").map(str::to_string);
+        let url_hint = str_field(data, "url").map(str::to_string);
+        let dom_tracks = data.get("domTracks");
+        let fallback_title = str_field(data, "title");
+        let parsed = parse::parse_youtube_playlist(
+            &raw,
+            expected.as_deref(),
+            url_hint.as_deref(),
+            dom_tracks,
+            fallback_title,
+        )?;
+        let target = str_field(data, "targetPlaylistId").map(str::to_string);
+        let name_override = str_field(data, "name").map(str::to_string);
+        self.import_parsed(parsed, target, name_override, url_hint, now)
+    }
+
+    pub fn import_spotify(&mut self, data: &Value) -> Result<Value, String> {
+        let now = timestamp(data);
+        let url_hint = str_field(data, "url").map(str::to_string);
+        let fallback_title = str_field(data, "title").map(str::to_string);
+        let tracks_json = data
+            .get("tracks")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut tracks: Vec<ParsedTrack> = Vec::new();
+        for t in tracks_json {
+            let raw_uri = t.get("uri").and_then(Value::as_str).unwrap_or("");
+            let mut id = t
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| t.get("sourceId").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_default();
+            if id.is_empty() {
+                if let Some(stripped) = raw_uri.strip_prefix("spotify:track:") {
+                    id = stripped.to_string();
+                }
+            }
+            if id.is_empty() {
+                continue;
+            }
+            let title = clean_text(
+                t.get("title")
+                    .and_then(Value::as_str)
+                    .or_else(|| t.get("name").and_then(Value::as_str))
+                    .unwrap_or(""),
+            );
+            let artist = clean_text(
+                t.get("artist")
+                    .and_then(Value::as_str)
+                    .or_else(|| t.get("subtitle").and_then(Value::as_str))
+                    .unwrap_or(""),
+            );
+            let duration = t
+                .get("duration")
+                .and_then(Value::as_f64)
+                .filter(|d| d.is_finite() && *d > 0.0)
+                .or_else(|| {
+                    t.get("durationMs")
+                        .and_then(Value::as_f64)
+                        .map(|ms| ms / 1000.0)
+                        .filter(|d| d.is_finite() && *d > 0.0)
+                });
+            let thumbnail = t
+                .get("thumbnail")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|u| u.starts_with("http://") || u.starts_with("https://"));
+            tracks.push(ParsedTrack {
+                title: if title.is_empty() { "Spotify track".to_string() } else { title },
+                artist,
+                album: None,
+                duration,
+                thumbnail,
+                source: "spotify".to_string(),
+                source_id: id.clone(),
+                url: format!("https://open.spotify.com/track/{}", id),
+                play_url: None,
+                kind: "track".to_string(),
+            });
+        }
+        if tracks.is_empty() {
+            return Err("No tracks found in this Spotify playlist".into());
+        }
+        let parsed = ParsedPlaylist {
+            title: fallback_title
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "Spotify playlist".to_string()),
+            description: String::new(),
+            thumbnail: tracks.first().and_then(|t| t.thumbnail.clone()),
+            source: "spotify".to_string(),
+            source_id: None,
+            playlist_id: None,
+            source_url: url_hint,
+            tracks,
+            is_playlist: true,
+        };
+        let target = str_field(data, "targetPlaylistId").map(str::to_string);
+        let name_override = str_field(data, "name").map(str::to_string);
+        self.import_parsed(parsed, target, name_override, None, now)
+    }
+
+    pub fn import_soundcloud(&mut self, data: &Value) -> Result<Value, String> {
+        let now = timestamp(data);
+        let raw = data.get("raw").cloned().unwrap_or(Value::Null);
+        let mut parsed = parse::parse_soundcloud(&raw)?;
+        if !parsed.is_playlist {
+            return Err("No SoundCloud playlist found on this page".into());
+        }
+        if parsed.source_url.is_none() {
+            parsed.source_url = str_field(data, "url").map(str::to_string);
+        }
+        let target = str_field(data, "targetPlaylistId").map(str::to_string);
+        let name_override = str_field(data, "name").map(str::to_string);
+        self.import_parsed(parsed, target, name_override, None, now)
+    }
+
+    fn import_parsed(
+        &mut self,
+        parsed: ParsedPlaylist,
+        target: Option<String>,
+        name_override: Option<String>,
+        _url_hint: Option<String>,
+        now: u64,
+    ) -> Result<Value, String> {
+        let inputs = parsed.item_inputs();
+        if inputs.is_empty() {
+            return Err("No tracks found to import".into());
+        }
+        let mut created = false;
+        let playlist_id: String;
+        match target {
+            Some(tid) => {
+                if self.state.playlist(&tid).is_none() {
+                    return Err("Target playlist not found".into());
+                }
+                playlist_id = tid;
+            }
+            None => {
+                // Re-use a playlist previously imported from the same source URL.
+                let existing = if let Some(src_url) = parsed.source_url.as_deref().filter(|u| !u.is_empty()) {
+                    self.state
+                        .playlists
+                        .iter()
+                        .find(|p| {
+                            p.source.as_deref() == Some(parsed.source.as_str())
+                                && p.source_url.as_deref() == Some(src_url)
+                        })
+                        .map(|p| p.id.clone())
+                } else {
+                    None
+                };
+                if let Some(eid) = existing {
+                    playlist_id = eid;
+                } else {
+                    let desired = name_override
+                        .as_deref()
+                        .map(clean_text)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            let t = clean_text(&parsed.title);
+                            if t.is_empty() {
+                                None
+                            } else {
+                                Some(t)
+                            }
+                        })
+                        .unwrap_or_else(|| "Imported Playlist".to_string());
+                    let name = self.unique_playlist_name(&desired, None);
+                    let id = self.new_id("pl");
+                    let pl = Playlist {
+                        id: id.clone(),
+                        name,
+                        description: clean_text(&parsed.description),
+                        thumbnail: parsed
+                            .thumbnail
+                            .clone()
+                            .or_else(|| parsed.tracks.first().and_then(|t| t.thumbnail.clone())),
+                        source: Some(parsed.source.clone()),
+                        source_url: parsed.source_url.clone(),
+                        group_id: None,
+                        created_at: now,
+                        updated_at: now,
+                        items: Vec::new(),
+                    };
+                    self.state.playlists.push(pl);
+                    playlist_id = id;
+                    created = true;
+                }
+            }
+        }
+
+        let idx = self
+            .state
+            .playlists
+            .iter()
+            .position(|p| p.id == playlist_id)
+            .ok_or_else(|| "Playlist not found".to_string())?;
+        let mut seen: HashSet<(String, String)> = self.state.playlists[idx]
+            .items
+            .iter()
+            .map(|i| (i.source.clone(), i.source_id.to_lowercase()))
+            .collect();
+        let mut added = 0usize;
+        let mut skipped = 0usize;
+        let total = inputs.len();
+        for input in inputs {
+            let id = self.new_id("it");
+            match parse::normalize_item_input(&input, id, now) {
+                Ok(item) => {
+                    let key = (item.source.clone(), item.source_id.to_lowercase());
+                    if !seen.insert(key) {
+                        skipped += 1;
+                        continue;
+                    }
+                    self.state.playlists[idx].items.push(item);
+                    added += 1;
+                }
+                Err(_) => skipped += 1,
+            }
+        }
+        if created && added == 0 {
+            self.state.playlists.retain(|p| p.id != playlist_id);
+            return Err("No playable tracks could be imported".into());
+        }
+        {
+            let pl = &mut self.state.playlists[idx];
+            if added > 0 {
+                pl.updated_at = now;
+            }
+            if pl.thumbnail.is_none() {
+                pl.thumbnail = parsed
+                    .thumbnail
+                    .clone()
+                    .or_else(|| pl.items.first().and_then(|i| i.thumbnail.clone()));
+            }
+            if pl.description.is_empty() {
+                pl.description = clean_text(&parsed.description);
+            }
+            if pl.source.is_none() {
+                pl.source = Some(parsed.source.clone());
+            }
+            if pl.source_url.is_none() {
+                pl.source_url = parsed.source_url.clone();
+            }
+        }
+        // Importing a playlist must not change the playlist that is open in the player.
+        self.state.settings.last_target_playlist_id = Some(playlist_id.clone());
+        self.sync_queue();
+        let title = self
+            .state
+            .playlist(&playlist_id)
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        let mut out = json_state(&self.state);
+        out["playlistId"] = json!(playlist_id);
+        out["created"] = json!(created);
+        out["added"] = json!(added);
+        out["skipped"] = json!(skipped);
+        out["total"] = json!(total);
+        out["title"] = json!(title);
+        Ok(out)
+    }
+
+    // -----------------------------------------------------------------------
+    // Queue / player state
+    // -----------------------------------------------------------------------
+
+    pub fn queue_set(&mut self, data: &Value) -> Result<Value, String> {
+        let playlist_id = str_field(data, "playlistId")
+            .map(str::to_string)
+            .or_else(|| self.state.active_playlist_id.clone())
+            .ok_or_else(|| "No playlist selected".to_string())?;
+        let start_id = str_field(data, "startItemId")
+            .or_else(|| str_field(data, "itemId"))
+            .map(str::to_string);
+        let since = timestamp(data);
+        let Some(pl) = self.state.playlist(&playlist_id) else {
+            return Err("Playlist not found".into());
+        };
+        let all_ids: Vec<String> = pl.items.iter().map(|i| i.id.clone()).collect();
+        self.state.queue.next_up = None;
+        self.state.queue.extra.clear();
+        self.state.queue.current_extra = None;
+        let shuffle_on = self.state.queue.shuffle;
+
+        self.state.active_playlist_id = Some(playlist_id.clone());
+        self.state.settings.last_playlist_id = Some(playlist_id.clone());
+
+        if all_ids.is_empty() {
+            self.state.queue.playlist_id = Some(playlist_id);
+            self.state.queue.item_ids.clear();
+            self.state.queue.current = None;
+            self.state.queue.is_playing = false;
+            let mut out = json_state(&self.state);
+            out["ended"] = json!(true);
+            return Ok(out);
+        }
+
+        let start = start_id.filter(|s| all_ids.iter().any(|x| x == s));
+        let ids: Vec<String>;
+        let current: Option<usize>;
+        if shuffle_on {
+            let first = start.unwrap_or_else(|| all_ids[0].clone());
+            let mut rest: Vec<String> = all_ids.into_iter().filter(|x| x != &first).collect();
+            shuffle(&mut self.rng, &mut rest);
+            let mut order = Vec::with_capacity(rest.len() + 1);
+            order.push(first);
+            order.extend(rest);
+            ids = order;
+            current = Some(0);
+        } else {
+            let cur = start
+                .as_ref()
+                .and_then(|s| all_ids.iter().position(|x| x == s))
+                .unwrap_or(0);
+            ids = all_ids;
+            current = Some(cur);
+        }
+
+        self.state.queue.playlist_id = Some(playlist_id);
+        self.state.queue.item_ids = ids;
+        self.state.queue.current = current;
+        self.state.queue.is_playing = true;
+        self.remember_current();
+        let _ = since;
+        Ok(json_state(&self.state))
+    }
+
+    pub fn shuffle_play(&mut self, data: &Value) -> Result<Value, String> {
+        let playlist_id = str_field(data, "playlistId")
+            .map(str::to_string)
+            .or_else(|| self.state.active_playlist_id.clone())
+            .ok_or_else(|| "No playlist selected".to_string())?;
+        let Some(pl) = self.state.playlist(&playlist_id) else {
+            return Err("Playlist not found".into());
+        };
+        let mut ids: Vec<String> = pl.items.iter().map(|i| i.id.clone()).collect();
+        if ids.is_empty() {
+            return Err("Playlist is empty".into());
+        }
+        shuffle(&mut self.rng, &mut ids);
+        self.state.queue.next_up = None;
+        self.state.queue.extra.clear();
+        self.state.queue.current_extra = None;
+        self.state.queue.shuffle = true;
+        self.state.queue.playlist_id = Some(playlist_id.clone());
+        self.state.queue.item_ids = ids;
+        self.state.queue.current = Some(0);
+        self.state.queue.is_playing = true;
+        self.state.active_playlist_id = Some(playlist_id.clone());
+        self.state.settings.last_playlist_id = Some(playlist_id);
+        self.remember_current();
+        Ok(json_state(&self.state))
+    }
+
+    pub fn toggle_shuffle(&mut self) -> Value {
+        let new_shuffle = !self.state.queue.shuffle;
+        self.state.queue.shuffle = new_shuffle;
+        let Some(pid) = self.state.queue.playlist_id.clone() else {
+            // Independent queue: shuffle only the standalone entries.
+            if new_shuffle && self.state.queue.extra.len() > 1 {
+                let cur_idx = self.state.queue.current_extra.unwrap_or(0);
+                let first = self
+                    .state
+                    .queue
+                    .extra
+                    .get(cur_idx)
+                    .cloned()
+                    .unwrap_or_else(|| self.state.queue.extra[0].clone());
+                let mut rest: Vec<QueueEntry> = self
+                    .state
+                    .queue
+                    .extra
+                    .iter()
+                    .filter(|e| *e != &first)
+                    .cloned()
+                    .collect();
+                shuffle(&mut self.rng, &mut rest);
+                let mut entries = Vec::with_capacity(rest.len() + 1);
+                entries.push(first);
+                entries.extend(rest);
+                self.state.queue.extra = entries;
+                self.state.queue.current_extra = Some(0);
+                self.state.queue.is_playing = true;
+                self.remember_current();
+            }
+            return json_state(&self.state);
+        };
+        let playing_extra = self.state.queue.current_extra.is_some();
+        let cur_id: Option<String> = self
+            .state
+            .queue
+            .current
+            .and_then(|c| self.state.queue.item_ids.get(c).cloned());
+        let Some(pl) = self.state.playlist(&pid) else {
+            return json_state(&self.state);
+        };
+        let pl_ids: Vec<String> = pl.items.iter().map(|i| i.id.clone()).collect();
+        if pl_ids.is_empty() {
+            self.state.queue.item_ids.clear();
+            self.state.queue.current = None;
+            if !playing_extra {
+                self.state.queue.is_playing = false;
+            }
+            return json_state(&self.state);
+        }
+        if new_shuffle {
+            let first = cur_id
+                .clone()
+                .filter(|c| pl_ids.contains(c))
+                .unwrap_or_else(|| pl_ids[0].clone());
+            let mut rest: Vec<String> = pl_ids.into_iter().filter(|x| x != &first).collect();
+            shuffle(&mut self.rng, &mut rest);
+            let mut ids = Vec::with_capacity(rest.len() + 1);
+            ids.push(first);
+            ids.extend(rest);
+            self.state.queue.item_ids = ids;
+            self.state.queue.current = Some(0);
+            if !playing_extra {
+                self.state.queue.current_extra = None;
+            }
+            self.state.queue.is_playing = cur_id.is_some() || playing_extra;
+        } else {
+            let cur = cur_id
+                .as_ref()
+                .and_then(|c| pl_ids.iter().position(|x| x == c))
+                .unwrap_or(0);
+            self.state.queue.item_ids = pl_ids;
+            self.state.queue.current = Some(cur);
+            if !playing_extra {
+                self.state.queue.current_extra = None;
+            }
+            self.state.queue.is_playing = cur_id.is_some() || playing_extra;
+        }
+        self.remember_current();
+        json_state(&self.state)
+    }
+
+    pub fn cycle_repeat(&mut self) -> Value {
+        self.state.queue.repeat = match self.state.queue.repeat.as_str() {
+            "off" => "all".to_string(),
+            "all" => "one".to_string(),
+            _ => "off".to_string(),
+        };
+        json_state(&self.state)
+    }
+
+    pub fn set_repeat(&mut self, data: &Value) -> Result<Value, String> {
+        let mode = str_field(data, "mode").unwrap_or("off").to_lowercase();
+        if !matches!(mode.as_str(), "off" | "all" | "one") {
+            return Err("Repeat mode must be off, all or one".into());
+        }
+        self.state.queue.repeat = mode;
+        Ok(json_state(&self.state))
+    }
+
+    /// Queue a track or a whole playlist to play right after the current track.
+    pub fn queue_play_next(&mut self, data: &Value) -> Result<Value, String> {
+        let playlist_id = str_field(data, "playlistId")
+            .map(str::to_string)
+            .or_else(|| self.state.active_playlist_id.clone())
+            .ok_or_else(|| "No playlist selected".to_string())?;
+        let Some(pl) = self.state.playlist(&playlist_id) else {
+            return Err("Playlist not found".into());
+        };
+        let item_id = str_field(data, "itemId")
+            .map(str::to_string)
+            .filter(|s| !s.is_empty());
+        if let Some(iid) = &item_id {
+            if !pl.items.iter().any(|i| &i.id == iid) {
+                return Err("Item not found".into());
+            }
+        } else if pl.items.is_empty() {
+            return Err("Playlist is empty".into());
+        }
+        let queue_active = self.state.queue.current_extra.is_some()
+            || (self.state.queue.current.is_some()
+                && self.state.queue.playlist_id.is_some()
+                && !self.state.queue.item_ids.is_empty());
+        if queue_active {
+            self.state.queue.next_up = Some(QueuePending {
+                playlist_id,
+                start_item_id: item_id,
+            });
+            let mut out = json_state(&self.state);
+            out["queuedNext"] = json!(true);
+            return Ok(out);
+        }
+        // Nothing is playing yet, so start the target now.
+        let mut d = json!({ "playlistId": playlist_id });
+        if let Some(iid) = item_id {
+            d["startItemId"] = json!(iid);
+        }
+        let mut out = self.queue_set(&d)?;
+        out["queuedNext"] = json!(true);
+        Ok(out)
+    }
+
+    pub fn queue_next(&mut self, manual: bool) -> Value {
+        // A queued "Play next" target takes priority over normal order and repeat-one.
+        if let Some(pending) = self.state.queue.next_up.take() {
+            if self.state.playlist(&pending.playlist_id).is_some() {
+                let same_playlist = self.state.queue.playlist_id.as_deref() == Some(pending.playlist_id.as_str())
+                    && !self.state.queue.item_ids.is_empty();
+                if same_playlist {
+                    let target_pos = match pending.start_item_id.as_deref() {
+                        Some(iid) => self.state.queue.item_ids.iter().position(|id| id == iid),
+                        None => Some(0),
+                    };
+                    if let Some(pos) = target_pos {
+                        self.state.queue.current = Some(pos);
+                        self.state.queue.current_extra = None;
+                        self.state.queue.is_playing = true;
+                        self.remember_current();
+                        return json!({ "state": self.state, "ended": false });
+                    }
+                }
+                let mut d = json!({ "playlistId": pending.playlist_id });
+                if let Some(iid) = pending.start_item_id {
+                    d["startItemId"] = json!(iid);
+                }
+                if let Ok(out) = self.queue_set(&d) {
+                    return out;
+                }
+            }
+        }
+        let mut ended = false;
+        let base_len = self.state.queue.item_ids.len();
+        let extra_len = self.state.queue.extra.len();
+        if base_len == 0 && extra_len == 0 {
+            self.state.queue.current = None;
+            self.state.queue.current_extra = None;
+            self.state.queue.is_playing = false;
+            return json!({ "state": self.state, "ended": true });
+        }
+        if let Some(k) = self.state.queue.current_extra {
+            if !manual && self.state.queue.repeat == "one" {
+                self.state.queue.is_playing = true;
+            } else if k + 1 < extra_len {
+                self.state.queue.current_extra = Some(k + 1);
+                self.state.queue.is_playing = true;
+            } else if self.state.queue.repeat == "all" {
+                if base_len > 0 {
+                    self.state.queue.current = Some(0);
+                    self.state.queue.current_extra = None;
+                } else {
+                    self.state.queue.current_extra = Some(0);
+                }
+                self.state.queue.is_playing = true;
+            } else {
+                self.state.queue.is_playing = false;
+                ended = true;
+            }
+        } else {
+            match self.state.queue.current {
+                None => {
+                    if base_len > 0 {
+                        self.state.queue.current = Some(0);
+                    } else {
+                        self.state.queue.current_extra = Some(0);
+                    }
+                    self.state.queue.is_playing = true;
+                }
+                Some(i) => {
+                    if !manual && self.state.queue.repeat == "one" {
+                        self.state.queue.is_playing = true;
+                    } else if i + 1 < base_len {
+                        self.state.queue.current = Some(i + 1);
+                        self.state.queue.is_playing = true;
+                    } else if extra_len > 0 {
+                        self.state.queue.current_extra = Some(0);
+                        self.state.queue.is_playing = true;
+                    } else if self.state.queue.repeat == "all" {
+                        self.state.queue.current = Some(0);
+                        self.state.queue.is_playing = true;
+                    } else {
+                        self.state.queue.is_playing = false;
+                        ended = true;
+                    }
+                }
+            }
+        }
+        self.remember_current();
+        json!({ "state": self.state, "ended": ended })
+    }
+
+    pub fn queue_prev(&mut self) -> Value {
+        let base_len = self.state.queue.item_ids.len();
+        let extra_len = self.state.queue.extra.len();
+        if base_len == 0 && extra_len == 0 {
+            self.state.queue.current = None;
+            self.state.queue.current_extra = None;
+            self.state.queue.is_playing = false;
+            return json_state(&self.state);
+        }
+        let repeat_all = self.state.queue.repeat == "all";
+        if let Some(k) = self.state.queue.current_extra {
+            if k > 0 {
+                self.state.queue.current_extra = Some(k - 1);
+            } else if base_len > 0 {
+                self.state.queue.current_extra = None;
+                self.state.queue.current = Some(base_len - 1);
+            } else if repeat_all {
+                self.state.queue.current_extra = Some(extra_len - 1);
+            } else {
+                self.state.queue.current_extra = Some(0);
+            }
+            self.state.queue.is_playing = true;
+            self.remember_current();
+            return json_state(&self.state);
+        }
+        if let Some(i) = self.state.queue.current {
+            if i > 0 {
+                self.state.queue.current = Some(i - 1);
+            } else if repeat_all {
+                if extra_len > 0 {
+                    self.state.queue.current_extra = Some(extra_len - 1);
+                } else {
+                    self.state.queue.current = Some((base_len - 1).max(i));
+                }
+            }
+            self.state.queue.is_playing = true;
+        } else if base_len > 0 {
+            self.state.queue.current = Some(0);
+            self.state.queue.is_playing = true;
+        } else {
+            self.state.queue.current_extra = Some(extra_len - 1);
+            self.state.queue.is_playing = true;
+        }
+        self.remember_current();
+        json_state(&self.state)
+    }
+
+    pub fn queue_jump(&mut self, data: &Value) -> Result<Value, String> {
+        let base_len = self.state.queue.item_ids.len();
+        let extra_len = self.state.queue.extra.len();
+        let total = base_len + extra_len;
+        if total == 0 {
+            return Err("Queue is empty".into());
+        }
+        let index = if let Some(i) = data.get("index").and_then(Value::as_u64) {
+            i as usize
+        } else if let Some(item_id) = str_field(data, "itemId") {
+            if let Some(pos) = self.state.queue.item_ids.iter().position(|id| id == item_id) {
+                pos
+            } else if let Some(pos) = self.state.queue.extra.iter().position(|e| e.item_id == item_id) {
+                base_len + pos
+            } else {
+                return Err("Item is not in the queue".into());
+            }
+        } else {
+            return Err("Missing queue index".into());
+        };
+        if index >= total {
+            return Err("Queue index out of range".into());
+        }
+        if index < base_len {
+            self.state.queue.current = Some(index);
+            self.state.queue.current_extra = None;
+        } else {
+            self.state.queue.current_extra = Some(index - base_len);
+            if base_len > 0 && self.state.queue.current.is_none() {
+                self.state.queue.current = Some(0);
+            }
+        }
+        self.state.queue.is_playing = true;
+        self.remember_current();
+        Ok(json_state(&self.state))
+    }
+
+    pub fn queue_move(&mut self, data: &Value) -> Result<Value, String> {
+        let len = self.state.queue.item_ids.len();
+        let from = data.get("from").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
+        let to = data.get("to").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
+        if from >= len || to >= len {
+            return Err("Move index out of range".into());
+        }
+        let cur_id = self
+            .state
+            .queue
+            .current
+            .and_then(|i| self.state.queue.item_ids.get(i).cloned());
+        let item = self.state.queue.item_ids.remove(from);
+        self.state.queue.item_ids.insert(to, item);
+        self.state.queue.current = cur_id
+            .and_then(|c| self.state.queue.item_ids.iter().position(|x| x == &c));
+        Ok(json_state(&self.state))
+    }
+
+    /// Append a track or a whole playlist to the end of the current queue.
+    pub fn queue_add(&mut self, data: &Value) -> Result<Value, String> {
+        let playlist_id = str_field(data, "playlistId")
+            .map(str::to_string)
+            .or_else(|| self.state.active_playlist_id.clone())
+            .ok_or_else(|| "No playlist selected".to_string())?;
+        let Some(pl) = self.state.playlist(&playlist_id) else {
+            return Err("Playlist not found".into());
+        };
+        let item_id = str_field(data, "itemId")
+            .map(str::to_string)
+            .filter(|s| !s.is_empty());
+        let entries: Vec<QueueEntry> = if let Some(iid) = &item_id {
+            if !pl.items.iter().any(|i| &i.id == iid) {
+                return Err("Item not found".into());
+            }
+            vec![QueueEntry {
+                playlist_id: playlist_id.clone(),
+                item_id: iid.clone(),
+                item: None,
+            }]
+        } else {
+            if pl.items.is_empty() {
+                return Err("Playlist is empty".into());
+            }
+            pl.items
+                .iter()
+                .map(|i| QueueEntry {
+                    playlist_id: playlist_id.clone(),
+                    item_id: i.id.clone(),
+                    item: None,
+                })
+                .collect()
+        };
+        let has_current = self.state.queue.current.is_some() || self.state.queue.current_extra.is_some();
+        let has_items = !self.state.queue.item_ids.is_empty() || !self.state.queue.extra.is_empty();
+        if !has_current && !has_items {
+            // Nothing is queued yet: start playing the requested track or playlist.
+            let mut d = json!({ "playlistId": playlist_id });
+            if let Some(iid) = &item_id {
+                d["startItemId"] = json!(iid);
+            }
+            let mut out = self.queue_set(&d)?;
+            out["started"] = json!(true);
+            out["queued"] = json!(entries.len());
+            return Ok(out);
+        }
+        let count = entries.len();
+        self.state.queue.extra.extend(entries);
+        let mut out = json_state(&self.state);
+        out["started"] = json!(false);
+        out["queued"] = json!(count);
+        Ok(out)
+    }
+
+    /// Play search results in an independent queue. No playlist is required or changed.
+    pub fn queue_play_independent(&mut self, data: &Value) -> Result<Value, String> {
+        let raw_items = data
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if raw_items.is_empty() {
+            return Err("No tracks to play".into());
+        }
+        let now = timestamp(data);
+        let mut entries: Vec<QueueEntry> = Vec::new();
+        for (i, raw) in raw_items.iter().enumerate() {
+            let Ok(input) = serde_json::from_value::<ItemInput>(raw.clone()) else {
+                continue;
+            };
+            let id = self.new_id("it");
+            let Ok(item) = parse::normalize_item_input(&input, id.clone(), now + i as u64) else {
+                continue;
+            };
+            entries.push(QueueEntry {
+                playlist_id: String::new(),
+                item_id: id,
+                item: Some(item),
+            });
+        }
+        if entries.is_empty() {
+            return Err("No playable tracks in the search results".into());
+        }
+        let requested = data
+            .get("startIndex")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        let start = requested.min(entries.len() - 1);
+        self.state.queue.playlist_id = None;
+        self.state.queue.item_ids.clear();
+        self.state.queue.current = None;
+        self.state.queue.extra = entries;
+        self.state.queue.current_extra = Some(start);
+        self.state.queue.next_up = None;
+        self.state.queue.is_playing = true;
+        self.remember_current();
+        Ok(json_state(&self.state))
+    }
+
+    pub fn queue_clear(&mut self) -> Value {
+        self.state.queue.playlist_id = None;
+        self.state.queue.item_ids.clear();
+        self.state.queue.current = None;
+        self.state.queue.extra.clear();
+        self.state.queue.current_extra = None;
+        self.state.queue.is_playing = false;
+        self.state.queue.next_up = None;
+        json_state(&self.state)
+    }
+
+    pub fn queue_set_playing(&mut self, data: &Value) -> Value {
+        let playing = data.get("playing").and_then(Value::as_bool).unwrap_or(false);
+        if playing {
+            if self.state.queue.current.is_none() && self.state.queue.current_extra.is_none() {
+                if !self.state.queue.item_ids.is_empty() {
+                    self.state.queue.current = Some(0);
+                } else if !self.state.queue.extra.is_empty() {
+                    self.state.queue.current_extra = Some(0);
+                } else if let Some(pid) = self.state.active_playlist_id.clone() {
+                    if self.queue_set(&json!({ "playlistId": pid })).is_ok() {
+                        return json_state(&self.state);
+                    }
+                    self.state.queue.is_playing = false;
+                    return json_state(&self.state);
+                } else {
+                    self.state.queue.is_playing = false;
+                    return json_state(&self.state);
+                }
+            }
+            self.state.queue.is_playing = true;
+            self.remember_current();
+        } else {
+            self.state.queue.is_playing = false;
+        }
+        json_state(&self.state)
+    }
+
+    pub fn set_volume(&mut self, data: &Value) -> Value {
+        let v = data.get("volume").and_then(Value::as_f64).unwrap_or(0.8);
+        let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.8 };
+        self.state.settings.volume = (v * 1000.0).round() / 1000.0;
+        json_state(&self.state)
+    }
+
+    pub fn set_target(&mut self, data: &Value) -> Result<Value, String> {
+        let id = str_field(data, "playlistId").unwrap_or("");
+        if !id.is_empty() && self.state.playlist(id).is_none() {
+            return Err("Playlist not found".into());
+        }
+        self.state.settings.last_target_playlist_id = if id.is_empty() { None } else { Some(id.to_string()) };
+        Ok(json_state(&self.state))
+    }
+
+    pub fn set_show_page_button(&mut self, data: &Value) -> Value {
+        let visible = data.get("visible").and_then(Value::as_bool).unwrap_or(true);
+        self.state.settings.show_page_button = visible;
+        json_state(&self.state)
+    }
+
+    pub fn set_layout(&mut self, data: &Value) -> Value {
+        if let Some(v) = data.get("sidebarWidth").and_then(Value::as_f64).filter(|v| v.is_finite()) {
+            self.state.settings.sidebar_width = v.clamp(180.0, 460.0).round();
+        }
+        if let Some(v) = data.get("queueWidth").and_then(Value::as_f64).filter(|v| v.is_finite()) {
+            self.state.settings.queue_width = v.clamp(200.0, 520.0).round();
+        }
+        json_state(&self.state)
+    }
+
+    // -----------------------------------------------------------------------
+    // Listening history (Veena Recap)
+    // -----------------------------------------------------------------------
+
+    /// Start a play session. Called when audio actually begins for a queue item.
+    pub fn history_start(&mut self, data: &Value) -> Result<Value, String> {
+        let item_id = str_field(data, "itemId")
+            .map(str::to_string)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Missing itemId".to_string())?;
+        let requested_pl = str_field(data, "playlistId")
+            .map(str::to_string)
+            .or_else(|| self.state.queue.playlist_id.clone())
+            .or_else(|| self.state.active_playlist_id.clone());
+
+        let mut found: Option<(Option<String>, Item)> = None;
+        if let Some(entry) = self
+            .state
+            .queue
+            .extra
+            .iter()
+            .find(|e| e.item_id == item_id && e.item.is_some())
+        {
+            let pid = if entry.playlist_id.is_empty() {
+                None
+            } else {
+                Some(entry.playlist_id.clone())
+            };
+            found = entry.item.clone().map(|it| (pid, it));
+        }
+        if found.is_none() {
+            if let Some(pid) = requested_pl.as_deref() {
+                if let Some(pl) = self.state.playlist(pid) {
+                    if let Some(it) = pl.items.iter().find(|i| i.id == item_id) {
+                        found = Some((Some(pid.to_string()), it.clone()));
+                    }
+                }
+            }
+        }
+        if found.is_none() {
+            for pl in &self.state.playlists {
+                if let Some(it) = pl.items.iter().find(|i| i.id == item_id) {
+                    found = Some((Some(pl.id.clone()), it.clone()));
+                    break;
+                }
+            }
+        }
+        let Some((playlist_id, item)) = found else {
+            return Err("Item not found".into());
+        };
+        let playlist_name = playlist_id
+            .as_ref()
+            .and_then(|pid| self.state.playlist(pid))
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "Independent player".to_string());
+
+        let now = timestamp(data);
+        let hour = data
+            .get("hour")
+            .and_then(Value::as_u64)
+            .map(|h| (h % 24) as u8)
+            .unwrap_or_else(|| if now > 0 { ((now / 3_600_000) % 24) as u8 } else { 0 });
+        let weekday = data
+            .get("weekday")
+            .and_then(Value::as_u64)
+            .map(|d| (d % 7) as u8)
+            .unwrap_or_else(|| {
+                if now > 0 {
+                    (((now / 86_400_000) as i64 + 4).rem_euclid(7)) as u8
+                } else {
+                    0
+                }
+            });
+        let local_date = str_field(data, "localDate")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| if now > 0 { crate::stats::date_from_ms(now) } else { String::new() });
+
+        let id = self.new_id("hr");
+        self.state.history.push(PlayRecord {
+            id: id.clone(),
+            item_id,
+            playlist_id,
+            playlist_name,
+            title: item.title,
+            artist: item.artist,
+            album: item.album,
+            thumbnail: item.thumbnail,
+            source: item.source,
+            source_id: item.source_id,
+            url: item.url,
+            kind: item.kind,
+            duration: item.duration,
+            played_at: now,
+            listened_seconds: 0.0,
+            completed: false,
+            hour,
+            weekday,
+            local_date,
+        });
+        let max_history = 5000usize;
+        if self.state.history.len() > max_history {
+            let excess = self.state.history.len() - max_history;
+            self.state.history.drain(0..excess);
+        }
+        Ok(json!({ "playId": id }))
+    }
+
+    fn update_history_progress(&mut self, data: &Value, allow_complete: bool) -> Result<Value, String> {
+        let play_id = str_field(data, "playId")
+            .map(str::to_string)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Missing playId".to_string())?;
+        let listened = data
+            .get("listenedSeconds")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0)
+            .clamp(0.0, 86_400.0);
+        let completed = allow_complete && data.get("completed").and_then(Value::as_bool).unwrap_or(false);
+        let rec = self
+            .state
+            .history
+            .iter_mut()
+            .rev()
+            .find(|r| r.id == play_id)
+            .ok_or_else(|| "Play session not found".to_string())?;
+        if listened > rec.listened_seconds {
+            rec.listened_seconds = listened;
+        }
+        if completed {
+            rec.completed = true;
+            if let Some(d) = rec.duration {
+                if d > 0.0 && rec.listened_seconds < d {
+                    rec.listened_seconds = d;
+                }
+            }
+        }
+        if let Some(d) = rec.duration {
+            if d > 0.0 && rec.listened_seconds > d {
+                rec.listened_seconds = d;
+            }
+        }
+        Ok(json!({ "ok": true, "playId": play_id }))
+    }
+
+    /// Update listened time for an open session (pause, tab hide, periodic flush).
+    pub fn history_progress(&mut self, data: &Value) -> Result<Value, String> {
+        self.update_history_progress(data, false)
+    }
+
+    /// Close a session when a track ends or is left.
+    pub fn history_finish(&mut self, data: &Value) -> Result<Value, String> {
+        self.update_history_progress(data, true)
+    }
+
+    pub fn history_clear(&mut self) -> Value {
+        let cleared = self.state.history.len();
+        self.state.history.clear();
+        json!({ "ok": true, "cleared": cleared })
+    }
+
+    // -----------------------------------------------------------------------
+    // Search
+    // -----------------------------------------------------------------------
+
+    pub fn search(&self, data: &Value) -> Value {
+        let query = str_field(data, "query").unwrap_or("").trim().to_lowercase();
+        let playlist_filter = str_field(data, "playlistId");
+        let tokens: Vec<&str> = query.split_whitespace().collect();
+
+        let mut matched_items: Vec<(i64, Value)> = Vec::new();
+        let mut matched_playlists: Vec<Value> = Vec::new();
+
+        for pl in &self.state.playlists {
+            let pl_name_lower = pl.name.to_lowercase();
+            if playlist_filter.is_none()
+                && !tokens.is_empty()
+                && tokens.iter().all(|t| pl_name_lower.contains(t))
+            {
+                matched_playlists.push(json!({
+                    "id": pl.id,
+                    "name": pl.name,
+                    "thumbnail": pl.thumbnail,
+                    "count": pl.items.len(),
+                }));
+            }
+            if let Some(filter) = playlist_filter {
+                if pl.id != filter {
+                    continue;
+                }
+            }
+            for item in &pl.items {
+                let mut score: i64 = 0;
+                if !tokens.is_empty() {
+                    let title_l = item.title.to_lowercase();
+                    let artist_l = item.artist.to_lowercase();
+                    let album_l = item.album.as_deref().unwrap_or("").to_lowercase();
+                    let hay = format!("{} {} {} {}", title_l, artist_l, album_l, pl_name_lower);
+                    if !tokens.iter().all(|t| hay.contains(t)) {
+                        continue;
+                    }
+                    for t in &tokens {
+                        if title_l.starts_with(t) {
+                            score += 4;
+                        } else if title_l.contains(t) {
+                            score += 3;
+                        }
+                        if artist_l.contains(t) {
+                            score += 2;
+                        }
+                        if album_l.contains(t) {
+                            score += 1;
+                        }
+                    }
+                }
+                matched_items.push((
+                    score,
+                    json!({
+                        "playlistId": pl.id,
+                        "playlistName": pl.name,
+                        "item": item,
+                        "score": score,
+                    }),
+                ));
+            }
+        }
+        if !tokens.is_empty() {
+            matched_items.sort_by(|a, b| b.0.cmp(&a.0));
+        }
+        let items: Vec<Value> = matched_items.into_iter().map(|(_, v)| v).collect();
+        json!({
+            "items": items,
+            "playlists": matched_playlists,
+            "query": query,
+        })
+    }
+}

@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Veena — Player</title>
+  <link rel="stylesheet" href="player.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="side-brand">
+        <span class="logo" id="brand-logo"></span>
+        <div class="side-brand-text">
+          <span class="brand-name">Veena</span>
+        </div>
+      </div>
+
+      <form class="side-search" id="global-search-form" role="search">
+        <span class="side-search-icon" id="global-search-icon"></span>
+        <input id="global-search-input" type="search" placeholder="Search music…" autocomplete="off" spellcheck="false" aria-label="Search music across sources" title="Search music across sources">
+        <button class="side-search-btn" id="btn-global-search" type="submit" title="Search" aria-label="Search"></button>
+      </form>
+
+      <div class="side-head">
+        <span class="side-label">Playlists</span>
+        <div class="side-head-actions">
+          <button class="iconbtn tiny" id="btn-new-group" type="button" title="New group" aria-label="New group"></button>
+          <button class="iconbtn tiny" id="btn-new-playlist" type="button" title="New playlist" aria-label="New playlist"></button>
+        </div>
+      </div>
+      <nav class="side-list" id="side-playlists" aria-label="Playlists"></nav>
+
+      <div class="side-foot">
+        <button class="recap-cta" id="btn-recap" type="button" title="Open Veena Recap">
+          <span class="recap-cta-art" id="recap-cta-icon"></span>
+          <span class="recap-cta-text">
+            <span class="recap-cta-title">Veena Recap</span>
+            <span class="recap-cta-sub">Your listening recap</span>
+          </span>
+        </button>
+        <div class="side-stat" id="side-stat"></div>
+        <div class="side-data-actions">
+          <button class="btn ghost small" id="btn-export-data" type="button" title="Export all playlists and songs to a file">Export data</button>
+          <button class="btn ghost small" id="btn-import-data" type="button" title="Import playlists and songs from a file (merge or replace)">Import data</button>
+        </div>
+        <input type="file" id="import-file" accept="application/json,.json" hidden>
+      </div>
+      <div class="resize-handle" id="resize-sidebar" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" title="Drag to resize sidebar"></div>
+    </aside>
+
+    <main class="main" id="main">
+      <section class="hero" id="hero">
+        <div class="hero-bg" id="hero-bg"></div>
+        <div class="hero-inner">
+          <div class="art-wrap">
+            <div class="art-stage" id="art-stage">
+              <img id="art-img" class="art-img" alt="" hidden>
+              <div id="art-placeholder" class="art-placeholder"></div>
+              <div id="video-holder" class="video-holder"></div>
+              <div id="spotify-holder" class="spotify-holder"></div>
+              <div class="art-tools">
+                <button class="art-toggle" id="btn-video-toggle" type="button" hidden title="Show video" aria-label="Show video"></button>
+                <button class="art-toggle" id="btn-fullscreen" type="button" hidden title="Fullscreen" aria-label="Fullscreen"></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="hero-info">
+            <div class="hero-topline">
+              <span class="now-label" id="now-label">Now playing</span>
+              <span class="chip" id="now-source" hidden></span>
+            </div>
+            <h1 class="now-title" id="now-title">Nothing playing</h1>
+            <div class="now-artist" id="now-artist">Pick a track from your playlist or press Shuffle play.</div>
+
+            <div class="seek-row">
+              <span class="time" id="time-current">0:00</span>
+              <div class="seek" id="seek" role="slider" tabindex="0" aria-label="Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <div class="seek-track">
+                  <div class="seek-fill" id="seek-fill"></div>
+                  <div class="seek-thumb" id="seek-thumb"></div>
+                </div>
+              </div>
+              <span class="time" id="time-duration">--:--</span>
+            </div>
+
+            <div class="controls-row">
+              <div class="controls-main">
+                <button class="ctrl" id="btn-shuffle" type="button" title="Shuffle (S)"></button>
+                <button class="ctrl" id="btn-prev" type="button" title="Previous (Shift + ←)"></button>
+                <button class="ctrl big" id="btn-toggle" type="button" title="Play / Pause (Space)"></button>
+                <button class="ctrl" id="btn-next" type="button" title="Next (Shift + →)"></button>
+                <button class="ctrl repeat" id="btn-repeat" type="button" title="Repeat (R)"></button>
+                <button class="ctrl preload" id="btn-preload" type="button" title="Preload next track (P)" aria-label="Preload next track" aria-pressed="false"></button>
+              </div>
+              <div class="volume">
+                <button class="ctrl small" id="btn-mute" type="button" title="Mute (M)"></button>
+                <input type="range" id="volume" min="0" max="100" step="1" value="80" aria-label="Volume">
+              </div>
+              <a id="open-original" class="link-btn" target="_blank" rel="noopener" hidden></a>
+            </div>
+
+            <div class="playback-note" id="playback-note" hidden></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="library">
+        <div class="library-head">
+          <div class="library-title-wrap">
+            <span class="eyebrow" id="library-eyebrow">Playlist</span>
+            <h2 class="library-title" id="library-title">No playlist selected</h2>
+            <div class="library-meta" id="library-meta"></div>
+          </div>
+          <div class="library-actions">
+            <button class="btn primary" id="btn-play-all" type="button">Play all</button>
+            <button class="btn glass" id="btn-shuffle-play" type="button">Shuffle</button>
+            <button class="btn ghost small" id="btn-undo-sort" type="button" hidden>Undo sort</button>
+            <button class="btn ghost small" id="btn-playlist-picture" type="button" hidden title="Change playlist picture">Picture</button>
+            <div class="sort-wrap" id="sort-wrap">
+              <button class="sort-btn" id="btn-sort" type="button" title="Sort playlist" aria-label="Sort playlist" aria-haspopup="menu" aria-expanded="false">
+                <span id="sort-btn-icon"></span><span>Sort</span><span id="sort-caret-icon"></span>
+              </button>
+              <div class="sort-menu" id="sort-menu" role="menu" hidden>
+                <div class="sort-menu-head"><span id="sort-menu-icon"></span><span>Sort playlist</span></div>
+                <button class="sort-option" type="button" role="menuitem" data-sort="title"><span class="sort-opt-text">Title</span><span class="sort-opt-sub">A → Z</span></button>
+                <button class="sort-option" type="button" role="menuitem" data-sort="artist"><span class="sort-opt-text">Artist</span><span class="sort-opt-sub">A → Z</span></button>
+                <button class="sort-option" type="button" role="menuitem" data-sort="duration"><span class="sort-opt-text">Duration</span><span class="sort-opt-sub">Short → long</span></button>
+                <button class="sort-option" type="button" role="menuitem" data-sort="added"><span class="sort-opt-text">Recently added</span><span class="sort-opt-sub">Newest first</span></button>
+              </div>
+            </div>
+            <div class="sort-wrap source-wrap" id="source-wrap" hidden>
+              <button class="sort-btn" id="btn-source" type="button" title="Search source" aria-label="Search source" aria-haspopup="menu" aria-expanded="false">
+                <span id="source-btn-icon"></span><span id="source-btn-label">YouTube Music</span><span id="source-caret-icon"></span>
+              </button>
+              <div class="sort-menu source-menu" id="source-menu" role="menu" hidden>
+                <div class="sort-menu-head"><span id="source-menu-icon"></span><span>Search source</span></div>
+                <button class="sort-option" type="button" role="menuitemradio" aria-checked="true" data-source="youtube"><span class="sort-opt-text">YouTube Music</span><span class="sort-opt-sub">Default</span></button>
+                <button class="sort-option" type="button" role="menuitemradio" aria-checked="false" data-source="all"><span class="sort-opt-text">All sources</span><span class="sort-opt-sub">Every provider</span></button>
+                <button class="sort-option" type="button" role="menuitemradio" aria-checked="false" data-source="spotify"><span class="sort-opt-text">Spotify</span><span class="sort-opt-sub">Tracks</span></button>
+                <button class="sort-option" type="button" role="menuitemradio" aria-checked="false" data-source="soundcloud"><span class="sort-opt-text">SoundCloud</span><span class="sort-opt-sub">Tracks</span></button>
+                <button class="sort-option" type="button" role="menuitemradio" aria-checked="false" data-source="deezer"><span class="sort-opt-text">Deezer</span><span class="sort-opt-sub">Tracks</span></button>
+                <button class="sort-option" type="button" role="menuitemradio" aria-checked="false" data-source="ard"><span class="sort-opt-text">ARD Mediathek</span><span class="sort-opt-sub">Videos</span></button>
+                <button class="sort-option" type="button" role="menuitemradio" aria-checked="false" data-source="zdf"><span class="sort-opt-text">ZDF Mediathek</span><span class="sort-opt-sub">Videos</span></button>
+              </div>
+            </div>
+          </div>
+          <button class="iconbtn library-close" id="btn-external-close" type="button" hidden title="Close search" aria-label="Close search"></button>
+        </div>
+
+        <div class="library-tools">
+          <div class="search-box" id="playlist-search-box">
+            <span id="search-icon"></span>
+            <input id="search-input" type="search" placeholder="Search in this playlist…" autocomplete="off" spellcheck="false" aria-label="Search in this playlist">
+          </div>
+          <span class="track-count" id="track-count"></span>
+        </div>
+
+        <div class="track-list" id="track-list"></div>
+        <div class="empty-library" id="empty-library" hidden></div>
+      </section>
+    </main>
+
+    <aside class="queue-panel">
+      <div class="queue-head">
+        <div>
+          <span class="eyebrow">Playback</span>
+          <h2 class="queue-title">Up next</h2>
+        </div>
+        <span class="queue-count" id="queue-count"></span>
+      </div>
+      <div class="queue-next" id="queue-next" hidden></div>
+      <div class="queue-list" id="queue-list"></div>
+      <div class="queue-empty" id="queue-empty" hidden>
+        <div class="queue-empty-icon" id="queue-empty-icon"></div>
+        <div class="queue-empty-title">Queue is empty</div>
+        <div class="queue-empty-text">Play a track or a playlist and it will show up here.</div>
+      </div>
+      <div class="queue-foot">
+        <button class="btn ghost small" id="btn-clear-queue" type="button">Clear queue</button>
+      </div>
+      <div class="resize-handle" id="resize-queue" role="separator" aria-orientation="vertical" aria-label="Resize playback panel" title="Drag to resize playback panel"></div>
+    </aside>
+  </div>
+
+  <div class="media-host" id="media-host" aria-hidden="true">
+    <video id="direct-media" playsinline preload="auto"></video>
+  </div>
+
+  <dialog id="app-dialog" class="dialog">
+    <form id="dialog-form" novalidate>
+      <h3 id="dialog-title">Title</h3>
+      <p id="dialog-text"></p>
+      <select id="dialog-select" class="dialog-select" hidden></select>
+      <input id="dialog-input" type="text" maxlength="80" autocomplete="off" spellcheck="false" hidden>
+      <div class="dialog-actions">
+        <button type="button" class="btn ghost" id="dialog-cancel">Cancel</button>
+        <button type="submit" class="btn primary" id="dialog-ok">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="playlist-picker-dialog" class="dialog picker-dialog">
+    <h3 id="picker-title">Add to playlist</h3>
+    <p id="picker-text"></p>
+    <div class="picker-list" id="picker-list"></div>
+    <div class="dialog-actions picker-actions">
+      <button type="button" class="btn ghost" id="picker-new">New playlist…</button>
+      <span class="picker-spacer"></span>
+      <button type="button" class="btn ghost" id="picker-cancel">Cancel</button>
+    </div>
+  </dialog>
+
+  <dialog id="group-picker-dialog" class="dialog picker-dialog">
+    <h3 id="group-picker-title">Move to group</h3>
+    <p id="group-picker-text"></p>
+    <div class="picker-list" id="group-picker-list"></div>
+    <div class="dialog-actions picker-actions">
+      <button type="button" class="btn ghost" id="group-picker-new">New group…</button>
+      <span class="picker-spacer"></span>
+      <button type="button" class="btn ghost" id="group-picker-cancel">Cancel</button>
+    </div>
+  </dialog>
+
+  <dialog id="picture-dialog" class="dialog picture-dialog">
+    <h3 id="picture-title">Playlist picture</h3>
+    <p id="picture-text">Choose an image file or paste an image link.</p>
+    <div class="picture-preview" id="picture-preview"></div>
+    <div class="picture-controls">
+      <button type="button" class="btn glass small" id="picture-choose">Choose image…</button>
+      <button type="button" class="btn ghost small" id="picture-remove">Remove picture</button>
+      <input type="file" id="picture-file" accept="image/*" hidden>
+    </div>
+    <div class="picture-url-row">
+      <input id="picture-url" type="text" placeholder="https://example.com/cover.jpg" autocomplete="off" spellcheck="false">
+      <button type="button" class="btn ghost small" id="picture-use-url">Use link</button>
+    </div>
+    <div class="picture-error" id="picture-error" hidden></div>
+    <div class="dialog-actions">
+      <button type="button" class="btn ghost" id="picture-cancel">Cancel</button>
+      <button type="button" class="btn primary" id="picture-save">Save</button>
+    </div>
+  </dialog>
+
+  <div id="context-menu" class="context-menu" role="menu" hidden></div>
+  <div id="player-toast" class="player-toast" hidden role="status"></div>
+  <script type="module" src="player.js"></script>
+</body>
+</html>

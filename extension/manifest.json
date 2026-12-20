@@ -1,0 +1,91 @@
+{
+  "manifest_version": 3,
+  "name": "Veena — Brave Playlist Player",
+  "short_name": "Veena",
+  "version": "0.1.0",
+  "description": "A better Brave Playlist: a music player, smart playlists, shuffle & loop, YouTube Music and SoundCloud playlist import, Spotify support, and Veena Recap. Core written in Rust (WebAssembly).",
+  "minimum_chrome_version": "116",
+  "action": {
+    "default_title": "Veena — add to playlist",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "tabs",
+    "declarativeNetRequestWithHostAccess"
+  ],
+  "host_permissions": [
+    "https://music.youtube.com/*",
+    "https://www.youtube.com/*",
+    "https://soundcloud.com/*",
+    "https://m.soundcloud.com/*",
+    "https://api-v2.soundcloud.com/*",
+    "https://open.spotify.com/*",
+    "https://api-partner.spotify.com/*",
+    "https://api.deezer.com/*",
+    "https://mediathekviewweb.de/*",
+    "<all_urls>"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content/detector.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://music.youtube.com/*", "https://www.youtube.com/*"],
+      "js": ["content/youtube.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://soundcloud.com/*", "https://m.soundcloud.com/*"],
+      "js": ["content/soundcloud.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://open.spotify.com/*"],
+      "js": ["content/spotify.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.ardmediathek.de/*",
+        "https://ardmediathek.de/*",
+        "https://www.zdf.de/*",
+        "https://zdf.de/*",
+        "https://www.zdfheute.de/*",
+        "https://zdfheute.de/*",
+        "https://www.zdfmediathek.de/*",
+        "https://zdfmediathek.de/*"
+      ],
+      "js": ["content/mediathek.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["icons/*", "fonts/*"],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}

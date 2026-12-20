@@ -1,0 +1,4 @@
+node_modules/
+rust/core/target/
+tests/out-*.png
+*.log

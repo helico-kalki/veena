@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Veena Recap</title>
+  <link rel="stylesheet" href="recap.css">
+</head>
+<body>
+  <div class="bg" aria-hidden="true">
+    <span class="blob blob-a"></span>
+    <span class="blob blob-b"></span>
+    <span class="blob blob-c"></span>
+    <span class="bg-grain"></span>
+  </div>
+
+  <header class="topbar">
+    <div class="topbar-brand">
+      <span class="logo" id="brand-logo"></span>
+      <div class="topbar-brand-text">
+        <span class="topbar-name">Veena</span>
+        <span class="topbar-sub">Recap</span>
+      </div>
+    </div>
+
+    <div class="period-switch" id="period-switch" role="tablist" aria-label="Recap period">
+      <button class="period-btn" type="button" data-period="year" role="tab">This year</button>
+      <button class="period-btn" type="button" data-period="month" role="tab">Last 30 days</button>
+      <button class="period-btn" type="button" data-period="all" role="tab">All time</button>
+    </div>
+
+    <div class="topbar-tools">
+      <button class="tool-btn" id="btn-reset" type="button" title="Reset listening history" aria-label="Reset listening history"></button>
+      <button class="tool-btn" id="btn-player" type="button" title="Open player" aria-label="Open player"></button>
+    </div>
+  </header>
+
+  <main class="stage-wrap">
+    <button class="nav-arrow prev" id="nav-prev" type="button" title="Previous (←)" aria-label="Previous slide"></button>
+
+    <div class="story-shell">
+      <div class="story-card" id="story-card" aria-live="polite">
+        <div class="story-progress" id="story-progress" aria-label="Story progress"></div>
+        <div class="story-counter" id="story-counter"></div>
+        <div class="story-stage" id="story-stage">
+          <div class="loading"><span class="loading-dot"></span><span>Loading your recap…</span></div>
+        </div>
+      </div>
+      <div class="story-hint" id="story-hint">Use ← → keys or the arrows</div>
+    </div>
+
+    <button class="nav-arrow next" id="nav-next" type="button" title="Next (→)" aria-label="Next slide"></button>
+  </main>
+
+  <div class="toast" id="toast" hidden role="status"></div>
+
+  <dialog id="reset-dialog" class="dialog">
+    <form method="dialog">
+      <div class="dialog-icon" id="dialog-icon"></div>
+      <h3>Reset listening history?</h3>
+      <p>This clears the plays that Veena Recap uses for your stats. Your playlists and tracks stay.</p>
+      <div class="dialog-actions">
+        <button class="dbtn ghost" value="cancel" type="submit">Cancel</button>
+        <button class="dbtn danger" value="confirm" type="submit">Reset history</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="recap.js"></script>
+</body>
+</html>

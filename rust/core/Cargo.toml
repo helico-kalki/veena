@@ -1,0 +1,21 @@
+[package]
+name = "veena-core"
+version = "0.1.0"
+edition = "2021"
+description = "Veena playlist engine core (compiled to WebAssembly)"
+
+[lib]
+name = "veena_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

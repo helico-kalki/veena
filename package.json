@@ -1,0 +1,17 @@
+{
+  "name": "veena",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Veena — a better Brave Playlist browser extension (Rust/WASM core)",
+  "type": "module",
+  "scripts": {
+    "build:core": "node scripts/build-core.mjs",
+    "test:rust": "cargo test --manifest-path rust/core/Cargo.toml",
+    "test:core": "node --test tests/core.test.mjs",
+    "test": "npm run test:rust && npm run build:core && npm run test:core",
+    "test:e2e": "node tests/e2e.test.mjs"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^24.0.0"
+  }
+}
