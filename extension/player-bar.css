@@ -218,9 +218,21 @@
 .pb-time-sep { opacity: 0.5; }
 
 @media (max-width: 760px) {
-  .pb-inner { gap: 8px; padding: 9px 10px 0; }
+  .pb-inner { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 8px 10px 0; }
   .pb-time { display: none; }
   .pb-btn { width: 32px; height: 32px; }
   .pb-play { width: 38px; height: 38px; }
   .pb-sub { display: none; }
+}
+
+@media (max-width: 420px) {
+  .pb-inner { gap: 4px; padding: 8px 6px 0; }
+  .pb-info { gap: 8px; padding: 4px; }
+  .pb-art { width: 36px; height: 36px; border-radius: 9px; }
+  .pb-title { font-size: 12px; }
+  .pb-controls { gap: 0; }
+  .pb-btn { width: 30px; height: 30px; }
+  .pb-play { width: 36px; height: 36px; margin: 0 1px; }
+  .pb-btn .ico { width: 16px; height: 16px; }
+  .pb-play .ico { width: 18px; height: 18px; }
 }

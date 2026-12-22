@@ -760,13 +760,31 @@ body.has-player-bar .story-card { height: min(816px, calc(100vh - 182px)); }
 }
 
 @media (max-width: 420px) {
-  .slide { padding-left: 20px; padding-right: 20px; }
-  .cover-title { font-size: 44px; }
-  .slide-title { font-size: 27px; }
-  .big-number { font-size: 72px; }
+  .topbar { gap: 6px; padding: 10px 10px 4px; }
+  .logo { width: 30px; height: 30px; border-radius: 9px; }
+  .topbar-name { font-size: 14px; }
+  .tool-btn { width: 32px; height: 32px; }
+  .period-switch { gap: 2px; padding: 2px; }
+  .period-btn { padding: 6px 8px; font-size: 10.5px; }
+  .stage-wrap { padding: 6px 8px 56px; }
+  .story-card { width: calc(100vw - 16px); height: calc(100vh - 168px); }
+  .nav-arrow { width: 38px; height: 38px; }
+  .nav-arrow .ico { width: 17px; height: 17px; }
+  .nav-arrow.prev { left: 10px; }
+  .nav-arrow.next { right: 10px; }
+  body.has-player-bar .stage-wrap { padding-bottom: 118px; }
+  body.has-player-bar .story-card { height: calc(100vh - 230px); }
+  body.has-player-bar .nav-arrow { bottom: 70px; }
+  .slide { padding-left: 16px; padding-right: 16px; }
+  .cover-title { font-size: 42px; }
+  .slide-title { font-size: 26px; }
+  .big-number { font-size: 64px; }
   .t-row { grid-template-columns: 20px 42px minmax(0, 1fr) auto; gap: 8px; }
   .t-row.top .t-art { width: 48px; height: 48px; }
-  .cover-summary { gap: 14px; }
+  .cover-summary { gap: 12px; }
+  .dialog { width: calc(100vw - 20px); border-radius: 20px; }
+  .dialog form { padding: 20px 16px 16px; }
+  .toast { max-width: calc(100vw - 24px); }
 }
 
 @media (prefers-reduced-motion: reduce) {
