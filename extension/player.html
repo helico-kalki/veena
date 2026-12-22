@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="player-bar.css">
 </head>
 <body>
-  <div class="app">
+  <div class="app mtab-now">
     <aside class="sidebar" aria-label="Search, radio and playlists sidebar">
       <div class="side-brand">
         <span class="logo" id="brand-logo"></span>
@@ -179,6 +179,29 @@
     </aside>
   </div>
 
+  <nav class="mobile-nav" id="mobile-nav" aria-label="Main navigation">
+    <button class="mnav-btn" id="mnav-search" type="button" title="Search tracks" aria-label="Search">
+      <span class="mnav-ico" id="mnav-search-icon"></span>
+      <span class="mnav-label">Search</span>
+    </button>
+    <button class="mnav-btn" id="mnav-playlists" type="button" data-mtab="playlists" title="Playlists" aria-label="Playlists">
+      <span class="mnav-ico" id="mnav-playlists-icon"></span>
+      <span class="mnav-label">Playlists</span>
+    </button>
+    <button class="mnav-btn active" id="mnav-now" type="button" data-mtab="now" title="Now playing and current playlist" aria-label="Now playing and current playlist" aria-current="page">
+      <span class="mnav-ico" id="mnav-now-icon"></span>
+      <span class="mnav-label">Now playing</span>
+    </button>
+    <button class="mnav-btn" id="mnav-playback" type="button" data-mtab="playback" title="Playback queue" aria-label="Playback">
+      <span class="mnav-ico" id="mnav-playback-icon"></span>
+      <span class="mnav-label">Playback</span>
+    </button>
+    <button class="mnav-btn" id="mnav-more" type="button" title="More: radio, recap, export and import" aria-label="More" aria-haspopup="dialog">
+      <span class="mnav-ico" id="mnav-more-icon"></span>
+      <span class="mnav-label">More</span>
+    </button>
+  </nav>
+
   <button class="panel-restore panel-restore-left" id="btn-show-sidebar" type="button" title="Show sidebar" aria-label="Show sidebar" hidden></button>
   <button class="panel-restore panel-restore-right" id="btn-show-queue" type="button" title="Show playback sidebar" aria-label="Show playback sidebar" hidden></button>
 
@@ -265,6 +288,43 @@
     <div class="dialog-actions">
       <button type="button" class="btn ghost" id="picture-cancel">Cancel</button>
       <button type="button" class="btn primary" id="picture-save">Save</button>
+    </div>
+  </dialog>
+
+  <dialog id="more-dialog" class="dialog more-dialog" aria-labelledby="more-title">
+    <div class="more-head">
+      <h3 id="more-title">More</h3>
+      <button class="iconbtn more-close" id="more-close" type="button" title="Close" aria-label="Close"></button>
+    </div>
+    <div class="more-list">
+      <button class="more-item radio" id="more-radio" type="button">
+        <span class="more-item-ico" id="more-radio-icon"></span>
+        <span class="more-item-text">
+          <span class="more-item-title">My radio</span>
+          <span class="more-item-sub">Songs from your playlists and recommendations</span>
+        </span>
+      </button>
+      <button class="more-item" id="more-recap" type="button">
+        <span class="more-item-ico" id="more-recap-icon"></span>
+        <span class="more-item-text">
+          <span class="more-item-title">Veena Recap</span>
+          <span class="more-item-sub">Your listening stats</span>
+        </span>
+      </button>
+      <button class="more-item" id="more-export" type="button">
+        <span class="more-item-ico" id="more-export-icon"></span>
+        <span class="more-item-text">
+          <span class="more-item-title">Export data</span>
+          <span class="more-item-sub">Save playlists and songs to a file</span>
+        </span>
+      </button>
+      <button class="more-item" id="more-import" type="button">
+        <span class="more-item-ico" id="more-import-icon"></span>
+        <span class="more-item-text">
+          <span class="more-item-title">Import data</span>
+          <span class="more-item-sub">Load playlists and songs from a file</span>
+        </span>
+      </button>
     </div>
   </dialog>
 

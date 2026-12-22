@@ -76,6 +76,7 @@ function ensureBar() {
 
   $('pb-info').addEventListener('click', () => {
     if (document.getElementById('now-title')) {
+      if (window.matchMedia?.('(max-width: 820px)').matches) document.getElementById('mnav-now')?.click();
       document.getElementById('main')?.scrollTo({ top: 0, behavior: 'smooth' });
     } else {
       openPlayer();

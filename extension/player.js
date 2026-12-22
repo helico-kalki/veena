@@ -369,6 +369,16 @@ function setupStaticIcons() {
   $('search-icon').innerHTML = icon('search');
   $('global-search-icon').innerHTML = icon('search');
   $('radio-btn-icon').innerHTML = icon('radio');
+  $('mnav-search-icon').innerHTML = icon('search');
+  $('mnav-playlists-icon').innerHTML = icon('list');
+  $('mnav-now-icon').innerHTML = icon('music');
+  $('mnav-playback-icon').innerHTML = icon('queue');
+  $('mnav-more-icon').innerHTML = icon('more');
+  $('more-close').innerHTML = icon('x');
+  $('more-radio-icon').innerHTML = icon('radio');
+  $('more-recap-icon').innerHTML = icon('sparkle');
+  $('more-export-icon').innerHTML = icon('download');
+  $('more-import-icon').innerHTML = icon('upload');
   $('search-dialog-icon').innerHTML = icon('search');
   $('btn-search-dialog-close').innerHTML = icon('x');
   $('btn-undo-sort').innerHTML = icon('undo');
@@ -2113,6 +2123,34 @@ function notePlaybackPosition(posSeconds) {
   playSession.lastPos = posSeconds;
   // Count real forward playback only; ignore seeks and loops.
   if (delta > 0.01 && delta <= 5) playSession.listened += delta;
+}
+
+const MOBILE_TABS = ['now', 'playlists', 'playback'];
+
+function isMobileView() {
+  return window.matchMedia('(max-width: 820px)').matches;
+}
+
+function setMobileTab(tab) {
+  const app = document.querySelector('.app');
+  if (!app || !MOBILE_TABS.includes(tab)) return;
+  for (const name of MOBILE_TABS) app.classList.toggle(`mtab-${name}`, name === tab);
+  for (const btn of document.querySelectorAll('.mnav-btn[data-mtab]')) {
+    const active = btn.dataset.mtab === tab;
+    btn.classList.toggle('active', active);
+    if (active) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  }
+}
+
+function openMoreSheet() {
+  const dlg = $('more-dialog');
+  if (dlg && !dlg.open) dlg.showModal();
+}
+
+function closeMoreSheet() {
+  const dlg = $('more-dialog');
+  if (dlg?.open) dlg.close();
 }
 
 function applyLayout() {
@@ -4599,6 +4637,7 @@ function bindEvents() {
       if (state.activePlaylistId !== id) resetSearch();
       closeExternalSearch(true);
       doOp('playlist:setActive', { id });
+      if (isMobileView()) setMobileTab('now');
     } else if (action === 'rename') {
       ev.stopPropagation();
       renamePlaylistFlow(id);
@@ -4616,6 +4655,38 @@ function bindEvents() {
   $('btn-shuffle-play').addEventListener('click', shufflePlay);
   $('btn-open-search').addEventListener('click', openSearchDialog);
   $('btn-your-radio').addEventListener('click', startYourRadio);
+
+  // Mobile bottom navigation
+  $('mnav-search').addEventListener('click', openSearchDialog);
+  $('mnav-playlists').addEventListener('click', () => setMobileTab('playlists'));
+  $('mnav-now').addEventListener('click', () => setMobileTab('now'));
+  $('mnav-playback').addEventListener('click', () => setMobileTab('playback'));
+  $('mnav-more').addEventListener('click', openMoreSheet);
+  $('more-close').addEventListener('click', closeMoreSheet);
+  $('more-radio').addEventListener('click', () => {
+    closeMoreSheet();
+    startYourRadio();
+  });
+  $('more-recap').addEventListener('click', () => {
+    closeMoreSheet();
+    openRecap();
+  });
+  $('more-export').addEventListener('click', () => {
+    closeMoreSheet();
+    exportData();
+  });
+  $('more-import').addEventListener('click', () => {
+    closeMoreSheet();
+    $('import-file').click();
+  });
+  const moreDialog = $('more-dialog');
+  moreDialog.addEventListener('cancel', (ev) => {
+    ev.preventDefault();
+    closeMoreSheet();
+  });
+  moreDialog.addEventListener('click', (ev) => {
+    if (ev.target === moreDialog) closeMoreSheet();
+  });
   $('btn-recommend-autoplay').addEventListener('click', toggleRecommendAutoplay);
   $('btn-sort').addEventListener('click', (ev) => {
     ev.stopPropagation();
@@ -4929,6 +5000,7 @@ try {
 
 async function main() {
   setupStaticIcons();
+  setMobileTab('now');
   bindEvents();
 
   onStateChanged((next) => applyState(next));
