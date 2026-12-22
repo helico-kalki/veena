@@ -6,6 +6,10 @@ fn default_volume() -> f64 {
     0.8
 }
 
+fn default_priority_factor() -> f64 {
+    1.0
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -19,6 +23,14 @@ pub struct Settings {
     pub sidebar_width: f64,
     /// Width of the playback/queue panel in the player page, in pixels.
     pub queue_width: f64,
+    /// True when the search/radio/playlists sidebar is hidden in the player page.
+    pub sidebar_hidden: bool,
+    /// True when the playback/queue sidebar is hidden in the player page.
+    pub queue_hidden: bool,
+    /// Automatically append recommendations after a playlist ends.
+    pub recommend_autoplay: bool,
+    /// Mixed top-level sidebar order. Tokens are "playlist:<id>" or "group:<id>".
+    pub sidebar_order: Vec<String>,
 }
 
 impl Default for Settings {
@@ -31,6 +43,10 @@ impl Default for Settings {
             show_page_button: true,
             sidebar_width: 236.0,
             queue_width: 304.0,
+            sidebar_hidden: false,
+            queue_hidden: false,
+            recommend_autoplay: true,
+            sidebar_order: Vec::new(),
         }
     }
 }
@@ -52,6 +68,8 @@ pub struct QueueEntry {
     pub item_id: String,
     /// Full track data for independent search playback (not tied to any playlist).
     pub item: Option<Item>,
+    /// True when this entry was appended by playlist or radio recommendations.
+    pub recommended: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -69,6 +87,8 @@ pub struct QueueState {
     pub extra: Vec<QueueEntry>,
     /// Index into `extra` when the current track is an added-to-queue track.
     pub current_extra: Option<usize>,
+    /// True while "My radio" plays an endless recommendation mix.
+    pub radio: bool,
 }
 
 impl Default for QueueState {
@@ -83,6 +103,7 @@ impl Default for QueueState {
             next_up: None,
             extra: Vec::new(),
             current_extra: None,
+            radio: false,
         }
     }
 }
@@ -98,6 +119,11 @@ pub struct Playlist {
     pub source_url: Option<String>,
     /// Optional group this playlist is filed under.
     pub group_id: Option<String>,
+    /// Weight used when shuffling a playlist group (1.0 = normal).
+    #[serde(default = "default_priority_factor")]
+    pub priority_factor: f64,
+    /// Leave this playlist out of "My radio".
+    pub exclude_from_radio: bool,
     pub created_at: u64,
     pub updated_at: u64,
     pub items: Vec<Item>,
@@ -108,6 +134,8 @@ pub struct Playlist {
 pub struct PlaylistGroup {
     pub id: String,
     pub name: String,
+    /// Leave the playlists in this group out of "My radio".
+    pub exclude_from_radio: bool,
     pub created_at: u64,
 }
 
@@ -132,6 +160,11 @@ pub struct Item {
     pub added_at: u64,
     /// True when a legal offline copy is cached in the browser for a direct link.
     pub offline: bool,
+    /// Weight used when shuffling (1.0 = normal, higher = more likely).
+    #[serde(default = "default_priority_factor")]
+    pub priority_factor: f64,
+    /// Leave this track out of "My radio".
+    pub exclude_from_radio: bool,
 }
 
 /// One tracked play session, used for Veena Recap statistics.
@@ -180,6 +213,8 @@ pub struct ItemInput {
     pub url: Option<String>,
     pub play_url: Option<String>,
     pub kind: Option<String>,
+    pub priority_factor: Option<f64>,
+    pub exclude_from_radio: Option<bool>,
 }
 
 impl ItemInput {
@@ -195,6 +230,8 @@ impl ItemInput {
             url: Some(t.url.clone()),
             play_url: t.play_url.clone(),
             kind: Some(t.kind.clone()),
+            priority_factor: None,
+            exclude_from_radio: None,
         }
     }
 }

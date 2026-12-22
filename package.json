@@ -9,7 +9,11 @@
     "test:rust": "cargo test --manifest-path rust/core/Cargo.toml",
     "test:core": "node --test tests/core.test.mjs",
     "test": "npm run test:rust && npm run build:core && npm run test:core",
-    "test:e2e": "node tests/e2e.test.mjs"
+    "test:e2e": "node tests/e2e.test.mjs",
+    "app:desktop": "npm --prefix apps/desktop start",
+    "app:desktop:build": "npm --prefix apps/desktop run build",
+    "app:windows:installer": "node scripts/build-windows-installer.mjs",
+    "app:android:build": "node scripts/build-android.mjs"
   },
   "devDependencies": {
     "puppeteer-core": "^24.0.0"

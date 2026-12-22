@@ -10,6 +10,7 @@ import {
   debounce,
   openRecap,
   send,
+  onStateChanged,
 } from './ui-shared.js';
 
 const $ = (id) => document.getElementById(id);
@@ -24,11 +25,29 @@ const COVER_GRADIENTS = [
 ];
 const coverStyle = (i) => `background:${COVER_GRADIENTS[i % COVER_GRADIENTS.length]}`;
 
+function priorityValue(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : 1;
+}
+
+function priorityLabel(value) {
+  return String(priorityValue(value));
+}
+
+function priorityTagHtml(value) {
+  const n = priorityValue(value);
+  return n === 1 ? '' : ` <span class="priority-tag" title="Priority factor ${esc(priorityLabel(n))}">*${esc(priorityLabel(n))}</span>`;
+}
+
 let state = null;
 let searchQuery = '';
 let searchResults = null;
 let externalSearch = null; // { query, loading, loadingMore, results: [{ source, items, error, hasMore, cursor, page }], error }
 let externalFilter = 'youtube';
+let dialogSearch = { query: '', seq: 0, loading: false, loadingMore: false, local: [], results: [], error: null };
+let dialogSearchTimer = null;
+let recommendBusy = false;
+let recommendSeedCursor = 0;
 let playlistUndo = null; // { playlistId, itemIds, label } — last sort or manual reorder in a playlist
 let loadedKey = null;
 let currentEngine = null; // 'youtube' | 'soundcloud' | 'direct' | null
@@ -74,6 +93,7 @@ let pictureLoadFailed = false;
 const SOURCE_FILTERS = [
   { value: 'youtube', label: 'YouTube Music' },
   { value: 'all', label: 'All sources' },
+  { value: 'library', label: 'In library' },
   { value: 'spotify', label: 'Spotify' },
   { value: 'soundcloud', label: 'SoundCloud' },
   { value: 'deezer', label: 'Deezer' },
@@ -322,6 +342,7 @@ function getQueueEntries() {
         kind: 'extra',
         extraIndex,
         rowIndex: baseLen + extraIndex,
+        recommended: Boolean(entry.recommended),
       });
     }
   });
@@ -338,21 +359,23 @@ function eqHtml(playing) {
 
 function setupStaticIcons() {
   $('brand-logo').innerHTML = LOGO_SVG;
+  $('btn-hide-sidebar').innerHTML = icon('panelLeft');
+  $('btn-hide-queue').innerHTML = icon('panelRight');
+  $('btn-show-sidebar').innerHTML = icon('panelLeft');
+  $('btn-show-queue').innerHTML = icon('panelRight');
   $('btn-new-group').innerHTML = icon('folder');
   $('btn-new-playlist').innerHTML = icon('plus');
   $('recap-cta-icon').innerHTML = icon('rewind');
   $('search-icon').innerHTML = icon('search');
   $('global-search-icon').innerHTML = icon('search');
-  $('btn-global-search').innerHTML = icon('search');
-  $('btn-undo-sort').innerHTML = `${icon('undo')}<span>Undo sort</span>`;
+  $('radio-btn-icon').innerHTML = icon('radio');
+  $('search-dialog-icon').innerHTML = icon('search');
+  $('btn-search-dialog-close').innerHTML = icon('x');
+  $('btn-undo-sort').innerHTML = icon('undo');
   $('sort-btn-icon').innerHTML = icon('sort');
   $('sort-menu-icon').innerHTML = icon('sort');
   $('sort-caret-icon').innerHTML = icon('chevron');
-  $('source-btn-icon').innerHTML = icon('music');
-  $('source-menu-icon').innerHTML = icon('music');
-  $('source-caret-icon').innerHTML = icon('chevron');
   updateSourceUi();
-  $('btn-external-close').innerHTML = icon('x');
   $('queue-empty-icon').innerHTML = icon('queue');
   $('btn-shuffle').innerHTML = icon('shuffle');
   $('btn-prev').innerHTML = icon('prev');
@@ -360,11 +383,11 @@ function setupStaticIcons() {
   $('btn-toggle').innerHTML = icon('play');
   $('btn-repeat').innerHTML = icon('repeat');
   $('btn-mute').innerHTML = icon('volume');
-  $('btn-play-all').innerHTML = `${icon('play')}<span>Play all</span>`;
-  $('btn-shuffle-play').innerHTML = `${icon('shuffle')}<span>Shuffle play</span>`;
+  $('btn-play-all').innerHTML = icon('play');
+  $('btn-shuffle-play').innerHTML = icon('shuffle');
   $('btn-clear-queue').innerHTML = `${icon('trash')}<span>Clear queue</span>`;
   $('btn-preload').innerHTML = icon('bolt');
-  $('btn-playlist-picture').innerHTML = `${icon('image')}<span>Edit picture</span>`;
+  $('btn-playlist-picture').innerHTML = icon('image');
   $('btn-export-data').innerHTML = `${icon('download')}<span>Export data</span>`;
   $('btn-import-data').innerHTML = `${icon('upload')}<span>Import data</span>`;
   $('picture-choose').innerHTML = `${icon('image')}<span>Choose image…</span>`;
@@ -376,17 +399,19 @@ function sideItemHtml(pl, i) {
   const cover = pl.thumbnail
     ? `<img src="${esc(pl.thumbnail)}" alt="" draggable="false">`
     : icon('music');
-  return `<div class="side-item${pl.id === activeId ? ' active' : ''}" data-id="${esc(pl.id)}" data-index="${i}" draggable="true" title="Drag to reorder">
+  const plPriority = priorityValue(pl.priorityFactor);
+  return `<div class="side-item${pl.id === activeId ? ' active' : ''}" data-id="${esc(pl.id)}" data-index="${i}" data-token="playlist:${esc(pl.id)}" draggable="true" title="Drag to reorder">
     <span class="side-grip" aria-hidden="true">${icon('grip')}</span>
     <button class="side-cover" type="button" data-action="select" style="${coverStyle(i)}" title="${esc(pl.name)}">${cover}</button>
     <button class="side-text" type="button" data-action="select">
       <span class="side-name">${esc(pl.name)}</span>
-      <span class="side-count">${pl.items.length} track${pl.items.length === 1 ? '' : 's'}</span>
+      <span class="side-count">${pl.items.length} track${pl.items.length === 1 ? '' : 's'}${plPriority !== 1 ? ` · *${esc(priorityLabel(plPriority))}` : ''}</span>
     </button>
     <div class="side-hover">
       <button class="iconbtn" type="button" data-action="rename" title="Rename playlist" aria-label="Rename playlist">${icon('edit')}</button>
       <button class="iconbtn del" type="button" data-action="delete" title="Delete playlist" aria-label="Delete playlist">${icon('trash')}</button>
     </div>
+    <button class="iconbtn side-more" type="button" data-action="more" title="More actions" aria-label="More actions">${icon('more')}</button>
   </div>`;
 }
 
@@ -400,12 +425,45 @@ function renderSidebar() {
     const groupIds = new Set(groups.map((g) => g.id));
     const byIndex = playlists.map((pl, i) => ({ pl, i }));
     const grouped = new Set(playlists.filter((pl) => pl.groupId && groupIds.has(pl.groupId)).map((pl) => pl.id));
-    const parts = [];
+    const groupById = new Map(groups.map((g) => [g.id, g]));
+    const playlistById = new Map(playlists.map((pl, i) => [pl.id, { pl, i }]));
+    const valid = new Set();
+    for (const pl of playlists) if (!grouped.has(pl.id)) valid.add(`playlist:${pl.id}`);
+    for (const group of groups) valid.add(`group:${group.id}`);
+    const ordered = [];
+    const seen = new Set();
+    for (const raw of state.settings?.sidebarOrder || []) {
+      const token = String(raw || '');
+      if (!valid.has(token) || seen.has(token)) continue;
+      seen.add(token);
+      ordered.push(token);
+    }
+    for (const pl of playlists) {
+      const token = `playlist:${pl.id}`;
+      if (grouped.has(pl.id) || seen.has(token)) continue;
+      seen.add(token);
+      ordered.push(token);
+    }
     for (const group of groups) {
+      const token = `group:${group.id}`;
+      if (seen.has(token)) continue;
+      seen.add(token);
+      ordered.push(token);
+    }
+    const parts = [];
+    for (const token of ordered) {
+      if (token.startsWith('playlist:')) {
+        const entry = playlistById.get(token.slice('playlist:'.length));
+        if (entry) parts.push(sideItemHtml(entry.pl, entry.i));
+        continue;
+      }
+      const group = groupById.get(token.slice('group:'.length));
+      if (!group) continue;
       const members = byIndex.filter(({ pl }) => pl.groupId === group.id);
       const collapsed = collapsedGroups.has(group.id);
-      parts.push(`<div class="side-group${collapsed ? ' collapsed' : ''}" data-group-id="${esc(group.id)}">
-        <div class="side-group-head" data-group-id="${esc(group.id)}" title="Drag a playlist here">
+      parts.push(`<div class="side-group${collapsed ? ' collapsed' : ''}" data-group-id="${esc(group.id)}" data-token="group:${esc(group.id)}">
+        <div class="side-group-head" data-group-id="${esc(group.id)}" draggable="true" title="Drag to reorder · drop playlists here">
+          <span class="side-group-grip" aria-hidden="true">${icon('grip')}</span>
           <button class="side-group-toggle" type="button" data-action="group-toggle" aria-expanded="${collapsed ? 'false' : 'true'}" title="${collapsed ? 'Expand group' : 'Collapse group'}" aria-label="${collapsed ? 'Expand group' : 'Collapse group'}">${icon('chevron')}</button>
           <span class="side-group-icon">${icon('folder')}</span>
           <span class="side-group-name">${esc(group.name)}</span>
@@ -413,14 +471,14 @@ function renderSidebar() {
             <button class="iconbtn" type="button" data-action="group-rename" title="Rename group" aria-label="Rename group">${icon('edit')}</button>
             <button class="iconbtn del" type="button" data-action="group-delete" title="Delete group" aria-label="Delete group">${icon('trash')}</button>
           </div>
+          <button class="iconbtn side-more" type="button" data-action="group-more" title="More actions" aria-label="More actions">${icon('more')}</button>
         </div>
         <div class="side-group-items">${members.length ? members.map(({ pl, i }) => sideItemHtml(pl, i)).join('') : `<div class="side-group-empty">Drop playlists here</div>`}</div>
       </div>`);
     }
-    const loose = byIndex.filter(({ pl }) => !grouped.has(pl.id));
-    if (loose.length) parts.push(loose.map(({ pl, i }) => sideItemHtml(pl, i)).join(''));
     list.innerHTML = parts.join('');
   }
+  updateAutoplayUi();
   const total = playlists.reduce((n, p) => n + p.items.length, 0);
   $('side-stat').textContent = `${playlists.length} playlist${playlists.length === 1 ? '' : 's'} · ${total} track${total === 1 ? '' : 's'}`;
 }
@@ -437,8 +495,10 @@ function renderHeroInfo() {
 
   const toggleBtn = $('btn-video-toggle');
   const fsBtn = $('btn-fullscreen');
+  const hero = $('hero');
 
   if (!cur) {
+    hero.hidden = true;
     $('now-title').textContent = 'Nothing playing';
     $('now-artist').textContent = 'Pick a track from your playlist or press Shuffle play.';
     chip.hidden = true;
@@ -455,6 +515,7 @@ function renderHeroInfo() {
     return;
   }
 
+  hero.hidden = false;
   const item = cur.item;
   const engine = engineFor(item);
   const showVideo = shouldShowVideo(item);
@@ -687,6 +748,7 @@ function renderExternalSearch() {
         <span class="row-duration">${item.duration ? fmtTime(item.duration) : '—'}</span>
         <div class="row-actions">
           ${playable ? `<button class="iconbtn add-result" type="button" data-action="add-result" title="Add to playlist" aria-label="Add to playlist">${icon('plus')}</button>` : `<span class="result-open-hint" aria-hidden="true">${icon('external')}</span>`}
+          <button class="iconbtn more-btn" type="button" data-action="more" title="More actions" aria-label="More actions">${icon('more')}</button>
         </div>
       </div>`;
     });
@@ -715,27 +777,13 @@ function renderLibrary() {
   const countEl = $('track-count');
   const undoBtn = $('btn-undo-sort');
   const pictureBtn = $('btn-playlist-picture');
-  const sourceWrap = $('source-wrap');
-  const closeExtBtn = $('btn-external-close');
   const playlistSearchBox = $('playlist-search-box');
 
-  const extActive = Boolean(externalSearch);
-  sourceWrap.hidden = !extActive;
-  closeExtBtn.hidden = !extActive;
-  eyebrow.hidden = extActive;
-  playAll.hidden = extActive;
-  shufflePlay.hidden = extActive;
-  sortWrap.hidden = extActive;
-  playlistSearchBox.hidden = extActive;
-  if (extActive) {
-    closeSortMenu();
-    updateSourceUi();
-    undoBtn.hidden = true;
-    if (pictureBtn) pictureBtn.hidden = true;
-    renderExternalSearch();
-    return;
-  }
-  closeSourceMenu();
+  eyebrow.hidden = false;
+  playAll.hidden = false;
+  shufflePlay.hidden = false;
+  sortWrap.hidden = false;
+  playlistSearchBox.hidden = false;
   if (pictureBtn) pictureBtn.hidden = false;
 
   if (!state.playlists.length) {
@@ -755,7 +803,7 @@ function renderLibrary() {
     emptyEl.hidden = false;
     emptyEl.innerHTML = `<div class="empty-icon">${icon('sparkle')}</div>
       <div class="empty-title">Your library is empty</div>
-      <div class="empty-text">Create a playlist, then use the Veena icon in the toolbar to add songs and videos from YouTube Music, YouTube, SoundCloud, or any page with media. You can also search music from the search bar on the left and play results without adding them to a playlist.</div>
+      <div class="empty-text">Create a playlist, then use Search to add songs and videos, or play results without adding them to a playlist. In the browser extension, you can also use the Veena toolbar icon on YouTube Music, YouTube, SoundCloud, or any page with media.</div>
       <button class="btn primary" type="button" data-empty-action="create">${icon('plus')}<span>Create playlist</span></button>`;
     return;
   }
@@ -780,8 +828,9 @@ function renderLibrary() {
   const canUndo = Boolean(playlistUndo && playlistUndo.playlistId === pl.id && !searching);
   undoBtn.hidden = !canUndo;
   if (canUndo) {
-    undoBtn.innerHTML = `${icon('undo')}<span>${esc(playlistUndo.label || 'Undo sort')}</span>`;
+    undoBtn.innerHTML = icon('undo');
     undoBtn.title = playlistUndo.label || 'Undo sort';
+    undoBtn.setAttribute('aria-label', playlistUndo.label || 'Undo sort');
   }
 
   if (!items.length) {
@@ -817,13 +866,14 @@ function renderLibrary() {
         ${cover}
         <div class="row-main">
           <div class="row-title">${esc(item.title)}</div>
-          <div class="row-artist">${esc(item.artist || sourceLabel(item))}</div>
+          <div class="row-artist">${esc(item.artist || sourceLabel(item))}${priorityTagHtml(item.priorityFactor)}</div>
         </div>
         <span class="chip row-source ${sourceClass(item)}">${esc(sourceLabel(item))}</span>
         <span class="row-duration">${item.duration ? fmtTime(item.duration) : '—'}</span>
         <div class="row-actions">
           ${offlineEligible(item) ? `<button class="iconbtn offline${item.offline ? ' active' : ''}" type="button" data-action="offline" title="${item.offline ? 'Remove offline copy' : 'Make available offline'}" aria-label="${item.offline ? 'Remove offline copy' : 'Make available offline'}" aria-pressed="${item.offline ? 'true' : 'false'}">${icon(item.offline ? 'check' : 'download')}</button>` : ''}
           <button class="iconbtn remove" type="button" data-action="remove" title="Remove from playlist" aria-label="Remove from playlist">${icon('trash')}</button>
+          <button class="iconbtn more-btn" type="button" data-action="more" title="More actions" aria-label="More actions">${icon('more')}</button>
         </div>
       </div>`;
     })
@@ -881,9 +931,10 @@ function renderQueue() {
         ${cover}
         <div class="q-main">
           <div class="q-title">${esc(item.title)}</div>
-          <div class="q-artist">${esc(item.artist || sourceLabel(item))}</div>
+          <div class="q-artist">${esc(item.artist || sourceLabel(item))}${entry.recommended ? '<span class="q-rec">Recommended</span>' : ''}</div>
         </div>
         <span class="q-dur">${item.duration ? fmtTime(item.duration) : '—'}</span>
+        <button class="iconbtn q-more" type="button" data-action="q-more" title="More actions" aria-label="More actions">${icon('more')}</button>
       </div>`;
     })
     .join('');
@@ -913,6 +964,16 @@ function updateProgressUi() {
     $('time-current').textContent = fmtTime(position);
   }
   $('time-duration').textContent = duration > 0 ? fmtTime(duration) : '--:--';
+  window.dispatchEvent(
+    new CustomEvent('veena:progress', {
+      detail: {
+        itemId: loadedKey,
+        position,
+        duration,
+        playing: Boolean(state?.queue?.isPlaying),
+      },
+    })
+  );
 }
 
 function renderAll() {
@@ -1909,6 +1970,13 @@ async function handleTrackEnded() {
       position = 0;
       lastRelative = null;
       updateProgressUi();
+      const q = state?.queue;
+      let added = 0;
+      if (q?.radio) added = await refillRecommendations('radio', { limit: 8, advance: true });
+      else if (q?.playlistId && recommendAutoplayEnabled()) {
+        added = await refillRecommendations('playlist', { playlistId: q.playlistId, limit: 8, advance: true });
+      }
+      if (added > 0) endedKey = null;
     }
   } catch (err) {
     endedKey = null;
@@ -2055,6 +2123,14 @@ function applyLayout() {
   const qw = Number(state.settings?.queueWidth) || 304;
   app.style.setProperty('--sidebar-w', `${sw}px`);
   app.style.setProperty('--queue-w', `${qw}px`);
+  const sidebarHidden = Boolean(state.settings?.sidebarHidden);
+  const queueHidden = Boolean(state.settings?.queueHidden);
+  app.classList.toggle('sidebar-hidden', sidebarHidden);
+  app.classList.toggle('queue-hidden', queueHidden);
+  const showSidebar = $('btn-show-sidebar');
+  if (showSidebar) showSidebar.hidden = !sidebarHidden;
+  const showQueue = $('btn-show-queue');
+  if (showQueue) showQueue.hidden = !queueHidden;
 }
 
 function applyState(next) {
@@ -2066,6 +2142,7 @@ function applyState(next) {
   applyLayout();
   renderAll();
   syncPlayback();
+  maybePrefetchRecommendations();
 }
 
 async function doOp(op, data = {}) {
@@ -2120,7 +2197,7 @@ async function togglePlay() {
       return;
     }
     if (!pl.items.length) {
-      showToast('This playlist is empty. Add tracks with the Veena toolbar icon.', 'error');
+      showToast('This playlist is empty. Add tracks from search or with the Veena toolbar icon.', 'error');
       return;
     }
     if (state.queue.shuffle) await doOp('queue:shufflePlay', { playlistId: pl.id });
@@ -2184,6 +2261,438 @@ async function queuePlayNext(playlistId, itemId = null) {
   const label = item ? `“${item.title}”` : `“${pl?.name || 'Playlist'}”`;
   if (res.state.queue?.nextUp) showToast(`${label} will play next`);
   else showToast(`Playing ${label} now`);
+}
+
+async function playPlaylistGroup(groupId, shuffle = false) {
+  closeContextMenu();
+  const group = (state?.playlistGroups || []).find((g) => g.id === groupId);
+  const res = await doOp('group:play', { groupId, shuffle: Boolean(shuffle) });
+  if (!res?.state) return;
+  const count = Number(res.count) || 0;
+  showToast(
+    `${shuffle ? 'Shuffling' : 'Playing'} group “${group?.name || 'Group'}” · ${count} track${count === 1 ? '' : 's'}`
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Recommendations & My radio
+// ---------------------------------------------------------------------------
+
+function recKey(item) {
+  if (!item) return '';
+  const src = String(item.source || '').trim().toLowerCase();
+  const sid = String(item.sourceId || '').trim().toLowerCase();
+  if (sid) return `${src}|${sid}`;
+  const url = String(item.url || '').trim().toLowerCase();
+  if (url) return `url|${url}`;
+  return `ta|${String(item.title || '').trim().toLowerCase()}|${String(item.artist || '').trim().toLowerCase()}`;
+}
+
+function recExcludeEntry(item) {
+  return {
+    source: item.source || '',
+    sourceId: item.sourceId || '',
+    url: item.url || '',
+    title: item.title || '',
+    artist: item.artist || '',
+  };
+}
+
+const REC_STOP_TOKENS = new Set([
+  'the', 'and', 'feat', 'from', 'with', 'remaster', 'remastered', 'version', 'official', 'video', 'audio',
+  'lyric', 'lyrics', 'live', 'mix', 'original', 'edit', 'extended', 'radio', 'song', 'songs', 'music',
+  'track', 'album', 'single',
+]);
+
+function recNorm(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function recTitleTokens(title, album = '') {
+  const out = new Set();
+  for (const token of recNorm(`${title || ''} ${album || ''}`).split(' ')) {
+    if (token.length < 3 || REC_STOP_TOKENS.has(token)) continue;
+    out.add(token);
+  }
+  return out;
+}
+
+function recProfileFromItems(items) {
+  const artists = new Set();
+  const tokens = new Set();
+  const titles = new Set();
+  for (const item of items || []) {
+    const artist = recNorm(item?.artist);
+    if (artist) artists.add(artist);
+    const title = recNorm(item?.title);
+    if (title) titles.add(title);
+    for (const token of recTitleTokens(item?.title, item?.album)) tokens.add(token);
+  }
+  return { artists, tokens, titles };
+}
+
+function recArtistMatches(candidateArtist, profile) {
+  const artist = recNorm(candidateArtist);
+  if (!artist) return false;
+  if (profile.artists.has(artist)) return true;
+  for (const seed of profile.artists) {
+    if (seed.length >= 3 && (` ${artist} `.includes(` ${seed} `) || ` ${seed} `.includes(` ${artist} `))) return true;
+  }
+  return false;
+}
+
+function recMatchesProfile(item, profile) {
+  if (recArtistMatches(item?.artist, profile)) return true;
+  const candTokens = recTitleTokens(item?.title, item?.album);
+  let shared = 0;
+  for (const token of candTokens) if (profile.tokens.has(token)) shared += 1;
+  if (shared >= 2) return true;
+  if (!shared) return false;
+  const title = recNorm(item?.title);
+  if (!title) return false;
+  if (profile.titles.has(title)) return true;
+  for (const seed of profile.titles) {
+    if (seed.length >= 8 && (title.includes(seed) || seed.includes(title))) return true;
+  }
+  return false;
+}
+
+function queueHasNext(q) {
+  if (!q) return false;
+  if (q.currentExtra != null) return q.currentExtra + 1 < (q.extra?.length || 0);
+  if (q.current != null) {
+    return q.current + 1 < (q.itemIds?.length || 0) || (q.extra?.length || 0) > 0;
+  }
+  return (q.extra?.length || 0) > 0 || (q.itemIds?.length || 0) > 0;
+}
+
+async function withTimeout(promise, ms) {
+  let timer = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function fetchExternalRecommendations({ seedItems, excludeKeys, limit, preferSource = '' }) {
+  if (!state || limit <= 0) return [];
+  const profile = recProfileFromItems(seedItems);
+  const queries = [];
+  const seenQ = new Set();
+  for (const item of seedItems || []) {
+    const artist = String(item.artist || '').trim();
+    const title = String(item.title || '').trim();
+    const q = artist || title;
+    if (!q) continue;
+    const k = recNorm(q);
+    if (!k || seenQ.has(k)) continue;
+    seenQ.add(k);
+    const provider = item.source === 'soundcloud' ? 'soundcloud' : item.source === 'spotify' ? 'spotify' : 'youtube';
+    queries.push({ q, provider });
+  }
+  if (!queries.length) return [];
+  const preferred = preferSource === 'soundcloud' || preferSource === 'spotify' ? preferSource : 'youtube';
+  queries.sort((a, b) => (a.provider === preferred ? 0 : 1) - (b.provider === preferred ? 0 : 1));
+  const exclude = new Set(excludeKeys || []);
+  const out = [];
+  const start = recommendSeedCursor % queries.length;
+  recommendSeedCursor += 1;
+  const attempts = Math.min(6, queries.length);
+  const perQueryCap = Math.max(1, Math.ceil(limit / Math.min(attempts, queries.length)));
+  for (let i = 0; i < attempts && out.length < limit; i++) {
+    const { q, provider } = queries[(start + i) % queries.length];
+    const res = await withTimeout(
+      send({ type: 'search:external', query: q, source: provider }).catch(() => null),
+      1800
+    );
+    const groups = Array.isArray(res?.results) ? res.results : [];
+    if (!groups.length) continue;
+    const group = groups.find((g) => g.source === provider) || groups.find((g) => Array.isArray(g.items) && g.items.length);
+    let accepted = 0;
+    for (const item of group?.items || []) {
+      if (out.length >= limit || accepted >= perQueryCap) break;
+      if (!isExternalPlayable(item)) continue;
+      if (!recMatchesProfile(item, profile)) continue;
+      const k = recKey(item);
+      if (!k || exclude.has(k)) continue;
+      exclude.add(k);
+      out.push(item);
+      accepted += 1;
+    }
+  }
+  return out;
+}
+
+function fallbackRecommendations({ playlistId = null, radio = false, limit, currentItem = null }) {
+  if (limit <= 0) return [];
+  const pool = [];
+  const seenKeys = new Set();
+  const curKey = recKey(currentItem);
+  const excludedGroups = new Set(
+    (state.playlistGroups || []).filter((g) => g.excludeFromRadio).map((g) => g.id)
+  );
+  const radioExcluded = (pl, it) =>
+    radio &&
+    (Boolean(pl?.excludeFromRadio) ||
+      Boolean(pl?.groupId && excludedGroups.has(pl.groupId)) ||
+      Boolean(it?.excludeFromRadio));
+  const refEntry = (pl, it) => ({
+    playlistId: pl.id,
+    itemId: it.id,
+    title: it.title,
+    artist: it.artist,
+    album: it.album,
+    duration: it.duration,
+    thumbnail: it.thumbnail,
+    source: it.source,
+    sourceId: it.sourceId,
+    url: it.url,
+    playUrl: it.playUrl,
+    kind: it.kind,
+    priorityFactor: it.priorityFactor,
+  });
+  const push = (pl, it) => {
+    if (!pl || !it || radioExcluded(pl, it)) return;
+    const k = recKey(it);
+    if (!k || k === curKey || seenKeys.has(k)) return;
+    seenKeys.add(k);
+    pool.push(refEntry(pl, it));
+  };
+  if (playlistId) {
+    const pl = (state.playlists || []).find((p) => p.id === playlistId);
+    if (pl?.items?.length) {
+      const profile = recProfileFromItems(pl.items);
+      for (const other of state.playlists || []) {
+        if (other.id === pl.id) continue;
+        for (const it of other.items || []) {
+          if (recMatchesProfile(it, profile)) push(other, it);
+        }
+      }
+      for (const it of pl.items) push(pl, it);
+    }
+  }
+  if (radio || (!playlistId && !pool.length)) {
+    for (const pl of state.playlists || []) {
+      for (const it of pl.items || []) push(pl, it);
+    }
+  }
+  if (radio && !pool.length) {
+    for (const row of getQueueEntries()) {
+      if (!row.item) continue;
+      const pl = row.playlist || null;
+      if (pl) push(pl, row.item);
+    }
+  }
+  if (!pool.length) return [];
+  const shuffled = pool.slice();
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  const out = [];
+  for (let i = 0; i < limit; i++) out.push(shuffled[i % shuffled.length]);
+  return out;
+}
+
+async function collectRecommendations({ playlistId = null, radio = false, limit = 8 }) {
+  if (!state) return [];
+  const excludeKeys = new Set();
+  const excludeList = [];
+  const addExclude = (item) => {
+    if (!item) return;
+    const k = recKey(item);
+    if (!k || excludeKeys.has(k)) return;
+    excludeKeys.add(k);
+    excludeList.push(recExcludeEntry(item));
+  };
+  const playlist = playlistId ? (state.playlists || []).find((p) => p.id === playlistId) : null;
+  if (playlist) for (const it of playlist.items || []) addExclude(it);
+  for (const row of getQueueEntries()) addExclude(row.item);
+  const currentItem = getCurrentItem()?.item || null;
+  const limitN = Math.max(1, limit);
+
+  let localItems = [];
+  try {
+    const res = await coreCall('recommend', {
+      playlistId: playlist ? playlistId : undefined,
+      radio,
+      limit: Math.max(3, Math.ceil(limitN * 0.65)),
+      exclude: excludeList,
+    });
+    localItems = Array.isArray(res?.items) ? res.items : [];
+  } catch {
+    localItems = [];
+  }
+
+  let seedItems = [];
+  if (playlist) seedItems = playlist.items || [];
+  else {
+    const rows = getQueueEntries().map((r) => r.item);
+    const history = Array.isArray(state.history)
+      ? [...state.history].sort((a, b) => (Number(b.playedAt) || 0) - (Number(a.playedAt) || 0))
+      : [];
+    seedItems = [
+      ...rows.slice(0, 8),
+      ...history.slice(0, 24).map((r) => ({ title: r.title, artist: r.artist, source: r.source })),
+    ];
+    if (!seedItems.length) {
+      for (const pl of state.playlists || []) seedItems.push(...(pl.items || []));
+    }
+  }
+
+  const libraryKeys = new Set();
+  for (const pl of state.playlists || []) {
+    for (const it of pl.items || []) {
+      const k = recKey(it);
+      if (k) libraryKeys.add(k);
+    }
+  }
+  const excludedForExternal = new Set([...excludeKeys, ...libraryKeys]);
+  for (const it of localItems) {
+    const k = recKey(it);
+    if (k) excludedForExternal.add(k);
+  }
+
+  const externalItems = await fetchExternalRecommendations({
+    seedItems,
+    excludeKeys: excludedForExternal,
+    limit: limitN,
+    preferSource: playlist?.source || '',
+  });
+
+  const combined = [];
+  const seen = new Set(excludeKeys);
+  const pushUnique = (it) => {
+    const k = recKey(it);
+    if (!k || seen.has(k)) return;
+    seen.add(k);
+    combined.push(it);
+  };
+  externalItems.forEach(pushUnique);
+  localItems.forEach(pushUnique);
+  if (combined.length < limitN) {
+    const fb = fallbackRecommendations({ playlistId: playlist ? playlistId : null, radio, limit: limitN - combined.length, currentItem });
+    combined.push(...fb);
+  }
+  return combined.slice(0, limitN);
+}
+
+let recommendTask = null;
+
+async function refillRecommendations(kind, opts = {}) {
+  const { playlistId = null, limit = 8, advance = false } = opts;
+  if (!state) return 0;
+  if (recommendBusy) {
+    if (recommendTask) {
+      try {
+        await recommendTask;
+      } catch {
+        // ignore
+      }
+    }
+    if (advance && queueHasNext(state.queue)) {
+      try {
+        const res = await coreCall('queue:next', { manual: false });
+        if (res?.state) applyState(res.state);
+        return 1;
+      } catch {
+        return 0;
+      }
+    }
+    return 0;
+  }
+  recommendBusy = true;
+  recommendTask = (async () => {
+    const items = await collectRecommendations({ playlistId, radio: kind === 'radio', limit });
+    if (!items.length) return 0;
+    const res = await coreCall('queue:appendItems', { items, recommended: true });
+    if (res?.state) applyState(res.state);
+    return Number(res?.added) || items.length;
+  })();
+  try {
+    const added = await recommendTask;
+    if (advance && added > 0) {
+      const res = await coreCall('queue:next', { manual: false });
+      if (res?.state) applyState(res.state);
+    }
+    return added;
+  } catch (err) {
+    console.warn('Veena recommendations:', err?.message || err);
+    return 0;
+  } finally {
+    recommendBusy = false;
+    recommendTask = null;
+    if (!advance) setTimeout(() => maybePrefetchRecommendations(), 0);
+  }
+}
+
+function maybePrefetchRecommendations() {
+  if (!state?.queue || recommendBusy) return;
+  const q = state.queue;
+  if (!q.isPlaying) return;
+  if (q.radio) {
+    const cur = q.currentExtra != null ? q.currentExtra : -1;
+    const upcoming = (q.extra?.length || 0) - cur - 1;
+    if (upcoming <= 2) refillRecommendations('radio', { limit: 8 });
+    return;
+  }
+  if (!recommendAutoplayEnabled()) return;
+  if (
+    q.playlistId &&
+    Array.isArray(q.itemIds) &&
+    q.itemIds.length &&
+    q.currentExtra == null &&
+    q.current === q.itemIds.length - 1 &&
+    !q.nextUp
+  ) {
+    const hasRecommended = (q.extra || []).some((e) => e.recommended);
+    if (!hasRecommended) refillRecommendations('playlist', { playlistId: q.playlistId, limit: 8 });
+  }
+}
+
+function recommendAutoplayEnabled() {
+  return state?.settings?.recommendAutoplay !== false;
+}
+
+function updateAutoplayUi() {
+  const btn = $('btn-recommend-autoplay');
+  if (!btn) return;
+  const on = recommendAutoplayEnabled();
+  btn.setAttribute('aria-checked', on ? 'true' : 'false');
+  btn.title = on
+    ? 'Recommendations turn on after a playlist ends. Click to turn off.'
+    : 'Recommendations do not start after a playlist ends. Click to turn on.';
+}
+
+async function toggleRecommendAutoplay() {
+  const enabled = !recommendAutoplayEnabled();
+  const res = await doOp('settings:setRecommendAutoplay', { enabled });
+  if (!res?.state) return;
+  if (!enabled) {
+    const cleaned = await coreCall('queue:removeRecommended').catch(() => null);
+    if (cleaned?.state) applyState(cleaned.state);
+  }
+  showToast(enabled ? 'Recommendation autoplay on' : 'Recommendation autoplay off');
+}
+
+async function startYourRadio() {
+  closeContextMenu();
+  if (externalSearch) closeExternalSearch(true);
+  const res = await doOp('radio:start', { limit: 15 });
+  if (!res?.state) return;
+  const count = Number(res.count) || 0;
+  showToast(`My radio · ${count} track${count === 1 ? '' : 's'}`);
+  refillRecommendations('radio', { limit: 4 });
 }
 
 function resetSearch() {
@@ -2335,6 +2844,299 @@ async function runGlobalSearch() {
     externalSearch = { query, loading: false, loadingMore: false, results: [], error: err?.message || 'Search failed.' };
   }
   if (state) renderLibrary();
+}
+
+// ---------------------------------------------------------------------------
+// Search dialog (live results while typing)
+// ---------------------------------------------------------------------------
+
+function openSearchDialog() {
+  const dlg = $('search-dialog');
+  if (!dlg.open) dlg.showModal();
+  updateSourceUi();
+  const input = $('global-search-input');
+  input.focus();
+  input.select();
+  const q = input.value.trim();
+  if (q) runDialogSearch(q, true);
+  else {
+    dialogSearch = { query: '', seq: dialogSearch.seq + 1, loading: false, loadingMore: false, local: [], results: [], error: null };
+    renderSearchDialog();
+  }
+}
+
+function closeSearchDialog() {
+  clearTimeout(dialogSearchTimer);
+  const dlg = $('search-dialog');
+  if (dlg.open) dlg.close();
+}
+
+function renderSearchDialog() {
+  const dlg = $('search-dialog');
+  if (!dlg || !dlg.open) return;
+  const statusEl = $('search-dialog-status');
+  const resultsEl = $('search-dialog-results');
+  const moreBtn = $('btn-search-dialog-more');
+  updateSourceUi();
+  const st = dialogSearch;
+  const query = st.query;
+  const libraryOnly = externalFilter === 'library';
+  if (!query) {
+    statusEl.textContent = libraryOnly ? 'Type to search your library.' : 'Type to search tracks across sources.';
+    resultsEl.innerHTML = '';
+    if (moreBtn) moreBtn.hidden = true;
+    return;
+  }
+  const groups = libraryOnly
+    ? []
+    : (st.results || []).filter(
+        (g) => (externalFilter === 'all' || g.source === externalFilter) && ((Array.isArray(g.items) && g.items.length) || g.error)
+      );
+  const externalCount = groups.reduce((n, g) => n + (Array.isArray(g.items) ? g.items.length : 0), 0);
+  const localCount = st.local.length;
+  let status = '';
+  if (st.loading && !localCount && !externalCount) status = libraryOnly ? `Searching your library for “${query}”…` : `Searching for “${query}”…`;
+  else if (st.error && !localCount && !externalCount) status = st.error;
+  else {
+    const bits = [];
+    if (localCount) bits.push(`${localCount} in your library`);
+    if (externalCount) bits.push(`${externalCount} online`);
+    if (st.loading) bits.push('Searching…');
+    if (st.loadingMore) bits.push('Loading more…');
+    status = bits.length ? bits.join(' · ') : 'No results found.';
+  }
+  statusEl.textContent = status;
+  const showMore = !libraryOnly && (groups.some((g) => g.hasMore) || st.loadingMore);
+  if (moreBtn) {
+    moreBtn.hidden = !showMore;
+    moreBtn.disabled = Boolean(st.loadingMore || st.loading);
+    moreBtn.textContent = st.loadingMore ? 'Loading…' : 'More results';
+  }
+  const parts = [];
+  const thumb = (item) =>
+    item.thumbnail && /^https?:\/\//i.test(item.thumbnail)
+      ? `<img src="${esc(item.thumbnail)}" alt="" loading="lazy">`
+      : icon(item.source === 'youtube' || item.kind === 'video' ? 'video' : 'music');
+  if (localCount) {
+    parts.push('<div class="sd-group-head"><span>In your library</span><span class="sd-group-count">' + localCount + '</span></div>');
+    parts.push(
+      st.local
+        .map((entry, i) => {
+          const item = entry.item || {};
+          return `<div class="sd-row" role="option" tabindex="0" data-sd-kind="local" data-sd-index="${i}">
+            <span class="sd-cover">${thumb(item)}</span>
+            <span class="sd-main"><span class="sd-title">${esc(item.title || 'Untitled')}</span><span class="sd-artist">${esc(item.artist || sourceLabel(item))}${entry.playlistName ? ` · ${esc(entry.playlistName)}` : ''}</span></span>
+            <span class="sd-dur">${item.duration ? fmtTime(item.duration) : ''}</span>
+          </div>`;
+        })
+        .join('')
+    );
+  }
+  for (const group of groups) {
+    const label = sourceNameFor(group.source) || sourceLabel({ source: group.source });
+    const items = Array.isArray(group.items) ? group.items : [];
+    if (!items.length && !group.error) continue;
+    parts.push(`<div class="sd-group-head"><span class="chip ${sourceClass({ source: group.source })}">${esc(label)}</span><span class="sd-group-count">${items.length}</span></div>`);
+    if (group.error) parts.push(`<div class="result-error">${esc(label)}: ${esc(group.error)}</div>`);
+    parts.push(
+      items
+        .map((item, i) => {
+          const playable = isExternalPlayable(item);
+          return `<div class="sd-row" role="option" tabindex="0" data-sd-kind="external" data-sd-source="${esc(group.source)}" data-sd-index="${i}">
+            <span class="sd-cover">${thumb(item)}</span>
+            <span class="sd-main"><span class="sd-title">${esc(item.title || 'Untitled')}</span><span class="sd-artist">${esc(item.artist || sourceLabel(item))}</span></span>
+            <span class="sd-dur">${item.duration ? fmtTime(item.duration) : ''}</span>
+            ${playable ? `<button class="iconbtn sd-add" type="button" data-action="sd-add" title="Add to active playlist" aria-label="Add to active playlist">${icon('plus')}</button>` : `<span class="result-open-hint" aria-hidden="true">${icon('external')}</span>`}
+          </div>`;
+        })
+        .join('')
+    );
+  }
+  if (!parts.length && !st.loading && !st.error) {
+    parts.push(`<div class="rows-empty">No results found for “${esc(query)}”.</div>`);
+  }
+  resultsEl.innerHTML = parts.join('');
+}
+
+async function loadMoreDialogResults() {
+  const st = dialogSearch;
+  if (!st || !st.query || st.loading || st.loadingMore || externalFilter === 'library') return;
+  const pages = {};
+  const cursors = {};
+  let any = false;
+  for (const g of st.results || []) {
+    if (externalFilter !== 'all' && g.source !== externalFilter) continue;
+    if (!g.hasMore) continue;
+    pages[g.source] = (Number(g.page) || 0) + 1;
+    if (g.cursor) cursors[g.source] = g.cursor;
+    any = true;
+  }
+  if (!any) return;
+  const seq = st.seq;
+  st.loadingMore = true;
+  renderSearchDialog();
+  try {
+    const res = await send({
+      type: 'search:external',
+      query: st.query,
+      source: externalFilter === 'all' ? undefined : externalFilter,
+      pages,
+      cursors,
+    });
+    if (dialogSearch.seq !== seq) return;
+    if (res?.error) throw new Error(res.error);
+    const incoming = Array.isArray(res?.results) ? res.results : [];
+    for (const g of incoming) {
+      let existing = st.results.find((x) => x.source === g.source);
+      if (!existing) {
+        existing = { source: g.source, items: [], error: null, hasMore: false, cursor: '', page: 0 };
+        st.results.push(existing);
+      }
+      const seen = new Set(existing.items.map(resultKey));
+      for (const item of g.items || []) {
+        const k = resultKey(item);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        existing.items.push(item);
+      }
+      existing.error = g.error || null;
+      existing.hasMore = Boolean(g.hasMore);
+      existing.cursor = g.cursor || '';
+      existing.page = Number.isFinite(Number(g.page)) ? Number(g.page) : (Number(existing.page) || 0) + 1;
+    }
+  } catch (err) {
+    if (dialogSearch.seq !== seq) return;
+    showToast(err?.message || 'Could not load more results.', 'error');
+  } finally {
+    if (dialogSearch.seq === seq) {
+      dialogSearch.loadingMore = false;
+      renderSearchDialog();
+    }
+  }
+}
+
+async function runDialogSearch(query, force = false) {
+  const dlg = $('search-dialog');
+  if (!dlg || !dlg.open) return;
+  if (
+    !force &&
+    dialogSearch.query === query &&
+    (dialogSearch.loading || dialogSearch.loadingMore || dialogSearch.results.length || dialogSearch.local.length || dialogSearch.error)
+  ) return;
+  const libraryOnly = externalFilter === 'library';
+  const seq = dialogSearch.seq + 1;
+  dialogSearch = { query, seq, loading: Boolean(query), loadingMore: false, local: [], results: [], error: null };
+  renderSearchDialog();
+  if (!query) return;
+  coreCall('search', { query })
+    .then((res) => {
+      if (dialogSearch.seq !== seq) return;
+      const limit = libraryOnly ? 100 : 8;
+      dialogSearch.local = Array.isArray(res?.items) ? res.items.slice(0, limit) : [];
+      if (libraryOnly) dialogSearch.loading = false;
+      renderSearchDialog();
+    })
+    .catch(() => {
+      if (dialogSearch.seq !== seq || !libraryOnly) return;
+      dialogSearch.loading = false;
+      dialogSearch.error = 'Library search failed.';
+      renderSearchDialog();
+    });
+  if (libraryOnly) return;
+  try {
+    const res = await send({
+      type: 'search:external',
+      query,
+      source: externalFilter === 'all' ? undefined : externalFilter,
+    });
+    if (dialogSearch.seq !== seq) return;
+    if (res?.error) throw new Error(res.error);
+    dialogSearch.loading = false;
+    dialogSearch.error = null;
+    dialogSearch.results = Array.isArray(res?.results)
+      ? res.results.map((g) => ({
+          ...g,
+          items: Array.isArray(g.items) ? g.items : [],
+          hasMore: Boolean(g.hasMore),
+          cursor: g.cursor || '',
+          page: Number.isFinite(Number(g.page)) ? Number(g.page) : 0,
+        }))
+      : [];
+    renderSearchDialog();
+  } catch (err) {
+    if (dialogSearch.seq !== seq) return;
+    dialogSearch.loading = false;
+    dialogSearch.error = err?.message || 'Search failed.';
+    renderSearchDialog();
+  }
+}
+
+function onDialogSearchInput() {
+  const input = $('global-search-input');
+  const q = input.value.trim();
+  clearTimeout(dialogSearchTimer);
+  if (!q) {
+    dialogSearch = { query: '', seq: dialogSearch.seq + 1, loading: false, loadingMore: false, local: [], results: [], error: null };
+    renderSearchDialog();
+    return;
+  }
+  dialogSearch = { query: q, seq: dialogSearch.seq + 1, loading: true, loadingMore: false, local: [], results: [], error: null };
+  renderSearchDialog();
+  dialogSearchTimer = setTimeout(() => {
+    if ($('global-search-input').value.trim() === q) runDialogSearch(q, true);
+  }, 180);
+}
+
+async function playDialogLocal(index) {
+  const entry = dialogSearch.local[index];
+  const item = entry?.item;
+  if (!item) return;
+  const playlistId = entry.playlistId || state?.activePlaylistId;
+  if (!playlistId) return;
+  closeSearchDialog();
+  if (state?.activePlaylistId !== playlistId) await doOp('playlist:setActive', { id: playlistId });
+  await doOp('queue:playItem', { playlistId, itemId: item.id });
+}
+
+async function playDialogExternal(source, index) {
+  const group = (dialogSearch.results || []).find((g) => g.source === source);
+  const items = group?.items || [];
+  const item = items[index];
+  if (!item) return;
+  if (!isExternalPlayable(item)) {
+    closeSearchDialog();
+    if (/^https?:\/\//.test(item.url || '')) {
+      window.open(item.url, '_blank', 'noopener');
+      showToast(`Opened on ${sourceNameFor(item.source)}`);
+    } else {
+      showToast('This result cannot be played in Veena.', 'error');
+    }
+    return;
+  }
+  const playable = items.filter(isExternalPlayable);
+  const start = items.slice(0, index).filter(isExternalPlayable).length;
+  closeSearchDialog();
+  const res = await doOp('queue:playIndependent', { items: playable, startIndex: Math.max(0, start) });
+  if (res?.state) showToast(`Playing “${item.title}”`);
+}
+
+async function addDialogExternal(source, index) {
+  const group = (dialogSearch.results || []).find((g) => g.source === source);
+  const item = group?.items?.[index];
+  if (!item) return;
+  if (!isExternalPlayable(item)) {
+    showToast(`${sourceNameFor(item.source)} results open on the original site and cannot be added for playback.`, 'error');
+    return;
+  }
+  const pl = getActivePlaylist();
+  if (!pl) {
+    showToast('Create a playlist first, then add search results.', 'error');
+    return;
+  }
+  const res = await doOp('items:add', { playlistId: pl.id, items: [item] });
+  if (!res) return;
+  const active = state.playlists.find((p) => p.id === pl.id);
+  showToast(res.added > 0 ? `Added “${item.title}” to “${active?.name || pl.name}”` : `Already in “${active?.name || pl.name}”`);
 }
 
 const runSearch = debounce(async () => {
@@ -2627,22 +3429,94 @@ function initQueueDnD() {
   list.addEventListener('dragend', () => cleanupDrag(list));
 }
 
+function sidebarTopLevelToken(el) {
+  if (!el) return '';
+  const groupEl = el.closest('.side-group');
+  if (groupEl) return groupEl.dataset.token || `group:${groupEl.dataset.groupId || ''}`;
+  const itemEl = el.closest('.side-item');
+  if (itemEl) return itemEl.dataset.token || `playlist:${itemEl.dataset.id || ''}`;
+  return '';
+}
+
+function sidebarTopLevelTokens(list) {
+  return [...list.children]
+    .map((el) => {
+      if (el.classList.contains('side-group')) return el.dataset.token || `group:${el.dataset.groupId || ''}`;
+      if (el.classList.contains('side-item')) return el.dataset.token || `playlist:${el.dataset.id || ''}`;
+      return '';
+    })
+    .filter(Boolean);
+}
+
+function sidebarReorderedTokens(list, dragToken, targetEl, after) {
+  if (!dragToken || !targetEl) return null;
+  const targetToken = sidebarTopLevelToken(targetEl);
+  if (!targetToken || targetToken === dragToken) return null;
+  const tokens = sidebarTopLevelTokens(list).filter((t) => t !== dragToken);
+  let idx = tokens.indexOf(targetToken);
+  if (idx < 0) return null;
+  if (after) idx += 1;
+  tokens.splice(idx, 0, dragToken);
+  return tokens;
+}
+
 function initSidebarDnD() {
   const list = $('side-playlists');
   list.addEventListener('dragstart', (ev) => {
+    if (!state) return;
     const el = ev.target.closest('.side-item');
-    if (!el || !state) return;
-    drag = { type: 'side', from: Number(el.dataset.index), id: el.dataset.id };
-    el.classList.add('dragging');
-    try {
-      ev.dataTransfer.effectAllowed = 'move';
-      ev.dataTransfer.setData('text/plain', el.dataset.id || '');
-    } catch {
-      // ignore
+    if (el) {
+      drag = { type: 'side', from: Number(el.dataset.index), id: el.dataset.id };
+      el.classList.add('dragging');
+      try {
+        ev.dataTransfer.effectAllowed = 'move';
+        ev.dataTransfer.setData('text/plain', el.dataset.id || '');
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    const groupHead = ev.target.closest('.side-group-head');
+    if (groupHead) {
+      if (ev.target.closest('button')) {
+        ev.preventDefault();
+        return;
+      }
+      const gid = groupHead.dataset.groupId;
+      const from = (state.playlistGroups || []).findIndex((g) => g.id === gid);
+      if (from < 0) return;
+      drag = { type: 'side-group', from, id: gid };
+      groupHead.classList.add('dragging');
+      try {
+        ev.dataTransfer.effectAllowed = 'move';
+        ev.dataTransfer.setData('text/plain', gid || '');
+      } catch {
+        // ignore
+      }
     }
   });
   list.addEventListener('dragover', (ev) => {
-    if (!drag || drag.type !== 'side') return;
+    if (!drag) return;
+    if (drag.type === 'side-group') {
+      const groupEl = ev.target.closest('.side-group');
+      const itemEl = ev.target.closest('.side-item');
+      const targetEl = groupEl || itemEl;
+      if (!targetEl) return;
+      const targetToken = sidebarTopLevelToken(targetEl);
+      const dragToken = `group:${drag.id}`;
+      if (!targetToken || targetToken === dragToken) return;
+      ev.preventDefault();
+      try {
+        ev.dataTransfer.dropEffect = 'move';
+      } catch {
+        // ignore
+      }
+      const after = isAfterMidpoint(groupEl || itemEl, ev);
+      clearDropIndicators(list);
+      (groupEl || itemEl).classList.add(after ? 'drop-after' : 'drop-before');
+      return;
+    }
+    if (drag.type !== 'side') return;
     const groupHead = ev.target.closest('.side-group-head');
     if (groupHead) {
       ev.preventDefault();
@@ -2656,22 +3530,53 @@ function initSidebarDnD() {
       return;
     }
     const el = ev.target.closest('.side-item');
-    if (!el) return;
+    const groupEl = !el ? ev.target.closest('.side-group') : null;
+    if (!el && !groupEl) return;
+    const targetEl = el || groupEl;
+    const targetToken = sidebarTopLevelToken(targetEl);
+    if (!targetToken || targetToken === `playlist:${drag.id}`) return;
     ev.preventDefault();
     try {
       ev.dataTransfer.dropEffect = 'move';
     } catch {
       // ignore
     }
-    const after = isAfterMidpoint(el, ev);
+    const after = isAfterMidpoint(el || groupEl, ev);
     clearDropIndicators(list);
-    el.classList.add(after ? 'drop-after' : 'drop-before');
+    targetEl.classList.add(after ? 'drop-after' : 'drop-before');
   });
   list.addEventListener('drop', async (ev) => {
-    if (!drag || drag.type !== 'side') return;
+    if (!drag) return;
+    if (drag.type === 'side-group') {
+      ev.preventDefault();
+      const dragId = drag.id;
+      const dragFrom = drag.from;
+      const groupEl = ev.target.closest('.side-group');
+      const itemEl = ev.target.closest('.side-item');
+      const targetEl = groupEl || itemEl;
+      if (!targetEl) return;
+      const after = isAfterMidpoint(groupEl || itemEl, ev);
+      const order = sidebarReorderedTokens(list, `group:${dragId}`, targetEl, after);
+      cleanupDrag(list);
+      if (!order) return;
+      await doOp('sidebar:setOrder', { order });
+      if (groupEl) {
+        const groups = state.playlistGroups || [];
+        const overIndex = groups.findIndex((g) => g.id === groupEl.dataset.groupId);
+        if (overIndex < 0) return;
+        let to = overIndex + (after ? 1 : 0);
+        if (dragFrom < to) to -= 1;
+        to = Math.max(0, Math.min(groups.length - 1, to));
+        if (to !== dragFrom) await doOp('group:move', { from: dragFrom, to });
+      }
+      return;
+    }
+    if (drag.type !== 'side') return;
     ev.preventDefault();
     const dragId = drag.id;
     const dragFrom = drag.from;
+    const sourcePl = state.playlists.find((p) => p.id === dragId);
+    const sourceGrouped = Boolean(sourcePl?.groupId);
     const groupHead = ev.target.closest('.side-group-head');
     if (groupHead) {
       const groupId = groupHead.dataset.groupId || null;
@@ -2680,19 +3585,49 @@ function initSidebarDnD() {
       return;
     }
     const el = ev.target.closest('.side-item');
-    if (!el) return;
-    const total = state.playlists.length;
-    const overIndex = Number(el.dataset.index);
-    let to = overIndex + (isAfterMidpoint(el, ev) ? 1 : 0);
-    if (dragFrom < to) to -= 1;
-    to = Math.max(0, Math.min(total - 1, to));
-    const targetPl = state.playlists.find((p) => p.id === el.dataset.id);
-    const sourcePl = state.playlists.find((p) => p.id === dragId);
-    const targetGroup = targetPl?.groupId || null;
-    cleanupDrag(list);
-    if (to !== dragFrom) await doOp('playlist:move', { from: dragFrom, to });
-    if ((sourcePl?.groupId || null) !== targetGroup) {
-      await doOp('playlist:setGroup', { id: dragId, groupId: targetGroup });
+    if (el) {
+      const itemGroup = el.closest('.side-group');
+      const after = isAfterMidpoint(el, ev);
+      if (itemGroup) {
+        const targetPl = state.playlists.find((p) => p.id === el.dataset.id);
+        const total = state.playlists.length;
+        const overIndex = Number(el.dataset.index);
+        let to = overIndex + (after ? 1 : 0);
+        if (dragFrom < to) to -= 1;
+        to = Math.max(0, Math.min(total - 1, to));
+        const targetGroup = targetPl?.groupId || null;
+        cleanupDrag(list);
+        if (to !== dragFrom) await doOp('playlist:move', { from: dragFrom, to });
+        if ((sourcePl?.groupId || null) !== targetGroup) {
+          await doOp('playlist:setGroup', { id: dragId, groupId: targetGroup });
+        }
+        return;
+      }
+      const order = sidebarReorderedTokens(list, `playlist:${dragId}`, el, after);
+      const total = state.playlists.length;
+      const overIndex = Number(el.dataset.index);
+      let to = overIndex + (after ? 1 : 0);
+      if (dragFrom < to) to -= 1;
+      to = Math.max(0, Math.min(total - 1, to));
+      cleanupDrag(list);
+      if (to !== dragFrom) await doOp('playlist:move', { from: dragFrom, to });
+      if (sourceGrouped) await doOp('playlist:setGroup', { id: dragId, groupId: null });
+      else if (order) await doOp('sidebar:setOrder', { order });
+      return;
+    }
+    const groupEl = ev.target.closest('.side-group');
+    if (groupEl) {
+      const after = isAfterMidpoint(groupEl, ev);
+      const order = sidebarReorderedTokens(list, `playlist:${dragId}`, groupEl, after);
+      cleanupDrag(list);
+      if (sourceGrouped) {
+        const targetGroupId = groupEl.dataset.groupId || null;
+        if ((sourcePl?.groupId || null) !== targetGroupId) {
+          await doOp('playlist:setGroup', { id: dragId, groupId: targetGroupId });
+        }
+      } else if (order) {
+        await doOp('sidebar:setOrder', { order });
+      }
     }
   });
   list.addEventListener('dragend', () => cleanupDrag(list));
@@ -2873,10 +3808,13 @@ function fileToSquareDataUrl(file) {
 }
 
 
-function exportFilename(prefix = 'veena-data', ext = 'json') {
-  const d = new Date();
+function exportStamp(d = new Date()) {
   const pad = (n) => String(n).padStart(2, '0');
-  return `${prefix}-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.${ext}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
+}
+
+function exportFilename(prefix = 'veena-data', ext = 'json') {
+  return `${prefix}-${exportStamp()}.${ext}`;
 }
 
 function slugifyFilename(text) {
@@ -2913,6 +3851,8 @@ function exportItemData(item) {
     url: item.url || '',
     playUrl: item.playUrl ?? null,
     kind: item.kind || 'track',
+    addedAt: item.addedAt ?? null,
+    priorityFactor: item.priorityFactor ?? 1,
   };
 }
 
@@ -2947,10 +3887,13 @@ function exportPlaylist(pl) {
         thumbnail: pl.thumbnail ?? null,
         source: pl.source ?? null,
         sourceUrl: pl.sourceUrl ?? null,
+        priorityFactor: pl.priorityFactor ?? 1,
+        createdAt: pl.createdAt ?? null,
+        updatedAt: pl.updatedAt ?? null,
         items: (pl.items || []).map(exportItemData),
       },
     };
-    downloadJsonFile(payload, `veena-playlist-${slugifyFilename(pl.name)}.json`);
+    downloadJsonFile(payload, `veena-playlist-${slugifyFilename(pl.name)}-${exportStamp()}.json`);
     showToast(`Exported “${pl.name}”`);
   } catch (err) {
     showToast(err?.message || 'Export failed.', 'error');
@@ -2967,7 +3910,7 @@ function exportSong(item) {
       exportedAt: new Date().toISOString(),
       song: exportItemData(item),
     };
-    downloadJsonFile(payload, `veena-song-${slugifyFilename(item.title)}.json`);
+    downloadJsonFile(payload, `veena-song-${slugifyFilename(item.title)}-${exportStamp()}.json`);
     showToast(`Exported “${item.title || 'song'}”`);
   } catch (err) {
     showToast(err?.message || 'Export failed.', 'error');
@@ -3090,12 +4033,11 @@ function closeContextMenu() {
   ctxMenu = null;
 }
 
-function openContextMenu(ev, info, entries) {
+function renderContextMenu(x, y, info, entries) {
   const menu = $('context-menu');
   closeContextMenu();
   const items = entries.filter(Boolean);
   if (!items.length) return;
-  ev.preventDefault();
   menu.innerHTML =
     (info.title ? `<div class="ctx-head">${esc(info.title)}</div>` : '') +
     items
@@ -3108,11 +4050,181 @@ function openContextMenu(ev, info, entries) {
   menu.style.visibility = 'hidden';
   menu.hidden = false;
   const rect = menu.getBoundingClientRect();
-  const x = Math.max(8, Math.min(window.innerWidth - rect.width - 8, ev.clientX));
-  const y = Math.max(8, Math.min(window.innerHeight - rect.height - 8, ev.clientY));
-  menu.style.left = `${x}px`;
-  menu.style.top = `${y}px`;
+  const cx = Math.max(8, Math.min(window.innerWidth - rect.width - 8, x));
+  const cy = Math.max(8, Math.min(window.innerHeight - rect.height - 8, y));
+  menu.style.left = `${cx}px`;
+  menu.style.top = `${cy}px`;
   menu.style.visibility = '';
+}
+
+function openContextMenu(ev, info, entries) {
+  ev.preventDefault();
+  renderContextMenu(ev.clientX, ev.clientY, info, entries);
+}
+
+function openContextMenuFor(el, info, entries) {
+  if (!el) return;
+  const r = el.getBoundingClientRect();
+  renderContextMenu(r.left, r.bottom + 6, info, entries);
+}
+
+async function editItemPriority(playlistId, itemId) {
+  const pl = state?.playlists?.find((p) => p.id === playlistId);
+  const item = pl?.items.find((i) => i.id === itemId);
+  if (!item) return;
+  const raw = await promptText({
+    title: 'Priority factor',
+    text: '1 is normal. In shuffle, higher numbers play this track more often (0.1 to 10).',
+    value: priorityLabel(item.priorityFactor),
+    placeholder: '1',
+    okText: 'Save',
+  });
+  if (raw === null) return;
+  const value = Number(String(raw).replace(',', '.'));
+  if (!Number.isFinite(value) || value < 0.1 || value > 10) {
+    showToast('Enter a number from 0.1 to 10.', 'error');
+    return;
+  }
+  const res = await doOp('items:setPriority', { playlistId, itemId, priorityFactor: value });
+  if (res) showToast(`Priority factor: ${priorityLabel(value)}`);
+}
+
+async function editPlaylistPriority(playlistId) {
+  const pl = state?.playlists?.find((p) => p.id === playlistId);
+  if (!pl) return;
+  const raw = await promptText({
+    title: 'Playlist priority factor',
+    text: 'Used when shuffling a playlist group. 1 is normal; higher numbers pick this playlist more often (0.1 to 10).',
+    value: priorityLabel(pl.priorityFactor),
+    placeholder: '1',
+    okText: 'Save',
+  });
+  if (raw === null) return;
+  const value = Number(String(raw).replace(',', '.'));
+  if (!Number.isFinite(value) || value < 0.1 || value > 10) {
+    showToast('Enter a number from 0.1 to 10.', 'error');
+    return;
+  }
+  const res = await doOp('playlist:setPriority', { id: playlistId, priorityFactor: value });
+  if (res) showToast(`Playlist priority factor: ${priorityLabel(value)}`);
+}
+
+async function setRadioExcluded(kind, data, excluded) {
+  let res = null;
+  if (kind === 'playlist') res = await doOp('playlist:setExcludeFromRadio', { ...data, excluded });
+  else if (kind === 'group') res = await doOp('group:setExcludeFromRadio', { ...data, excluded });
+  else res = await doOp('items:setExcludeFromRadio', { ...data, excluded });
+  if (!res?.state) return;
+  const label = kind === 'playlist' ? 'playlist' : kind === 'group' ? 'group' : 'track';
+  showToast(excluded ? `${label[0].toUpperCase()}${label.slice(1)} excluded from My radio` : `${label[0].toUpperCase()}${label.slice(1)} included in My radio`);
+}
+
+function trackMenuEntries(pl, item) {
+  const itemId = item.id;
+  const radioLabel = item.excludeFromRadio ? 'Include in My radio' : 'Exclude from My radio';
+  const menu = [
+    { label: 'Play', icon: 'play', action: () => playTrackItem(itemId) },
+    { label: 'Play next', icon: 'next', action: () => queuePlayNext(pl.id, itemId) },
+    { label: 'Add to queue', icon: 'queue', action: () => queueAddFrom(pl.id, itemId) },
+    { label: 'Add to playlist', icon: 'plus', action: () => openAddToPlaylist([item], item.title) },
+    { label: radioLabel, icon: 'radio', action: () => setRadioExcluded('item', { playlistId: pl.id, itemId }, !item.excludeFromRadio) },
+    { label: 'Priority factor…', icon: 'asterisk', action: () => editItemPriority(pl.id, itemId) },
+  ];
+  if (offlineEligible(item)) {
+    menu.push({
+      label: item.offline ? 'Remove offline copy' : 'Make available offline',
+      icon: item.offline ? 'check' : 'download',
+      action: () => setOfflineCopy(item, !item.offline),
+    });
+  }
+  menu.push({ label: 'Export song', icon: 'download', action: () => exportSong(item) });
+  menu.push({
+    label: 'Remove from playlist',
+    icon: 'trash',
+    danger: true,
+    sep: true,
+    action: () => removeTrackFromPlaylist(pl.id, itemId),
+  });
+  return menu;
+}
+
+function dialogExternalMenuEntries(item, source, index) {
+  const playable = isExternalPlayable(item);
+  const label = sourceNameFor(item.source);
+  const menu = [];
+  if (playable) {
+    menu.push({ label: 'Play now', icon: 'play', action: () => playDialogExternal(source, index) });
+    menu.push({ label: 'Add to playlist', icon: 'plus', action: () => openAddToPlaylist([item], item.title) });
+    menu.push({ label: 'Export song', icon: 'download', action: () => exportSong(item) });
+  }
+  if (/^https?:\/\//.test(item.url || '')) {
+    menu.push({
+      label: `Open on ${label}`,
+      icon: 'external',
+      sep: playable,
+      action: () => window.open(item.url, '_blank', 'noopener'),
+    });
+  }
+  return menu;
+}
+
+function playlistMenuEntries(pl) {
+  const id = pl.id;
+  const radioLabel = pl.excludeFromRadio ? 'Include playlist in My radio' : 'Exclude playlist from My radio';
+  return [
+    { label: 'Play playlist', icon: 'play', action: () => playPlaylistFrom(id) },
+    { label: 'Play next', icon: 'next', action: () => queuePlayNext(id, null) },
+    { label: 'Add to queue', icon: 'queue', action: () => queueAddFrom(id, null) },
+    { label: 'Add to playlist', icon: 'plus', action: () => openAddToPlaylist(pl.items.slice(), pl.name) },
+    { label: 'Move to group', icon: 'folder', action: () => openGroupPicker(id) },
+    { label: radioLabel, icon: 'radio', action: () => setRadioExcluded('playlist', { id }, !pl.excludeFromRadio) },
+    { label: 'Priority factor…', icon: 'asterisk', action: () => editPlaylistPriority(id) },
+    { label: 'Export playlist', icon: 'download', action: () => exportPlaylist(pl) },
+    { label: 'Change picture', icon: 'image', sep: true, action: () => openPictureEditor(id) },
+    { label: 'Rename', icon: 'edit', action: () => renamePlaylistFlow(id) },
+    { label: 'Delete', icon: 'trash', danger: true, action: () => deletePlaylistFlow(id) },
+  ];
+}
+
+function groupMenuEntries(group) {
+  const gid = group.id;
+  const radioLabel = group.excludeFromRadio ? 'Include group in My radio' : 'Exclude group from My radio';
+  return [
+    { label: 'Play group', icon: 'play', action: () => playPlaylistGroup(gid, false) },
+    { label: 'Shuffle group', icon: 'shuffle', action: () => playPlaylistGroup(gid, true) },
+    { label: radioLabel, icon: 'radio', action: () => setRadioExcluded('group', { id: gid }, !group.excludeFromRadio) },
+    { label: 'Rename group', icon: 'edit', sep: true, action: () => renameGroupFlow(gid) },
+    { label: 'Delete group', icon: 'trash', danger: true, action: () => deleteGroupFlow(gid) },
+  ];
+}
+
+function queueMenuEntries(entry, index) {
+  const menu = [{ label: 'Play now', icon: 'play', action: () => doOp('queue:jump', { index }) }];
+  if (entry.playlistId) {
+    menu.push({ label: 'Play next', icon: 'next', action: () => queuePlayNext(entry.playlistId, entry.itemId) });
+    menu.push({ label: 'Add to queue', icon: 'queue', action: () => queueAddFrom(entry.playlistId, entry.itemId) });
+  }
+  menu.push({ label: 'Add to playlist', icon: 'plus', action: () => openAddToPlaylist([entry.item], entry.item.title) });
+  if (entry.playlistId && entry.itemId) {
+    const pl = state?.playlists?.find((p) => p.id === entry.playlistId);
+    const it = pl?.items?.find((i) => i.id === entry.itemId);
+    if (pl && it) {
+      menu.push({
+        label: it.excludeFromRadio ? 'Include in My radio' : 'Exclude from My radio',
+        icon: 'radio',
+        action: () => setRadioExcluded('item', { playlistId: pl.id, itemId: it.id }, !it.excludeFromRadio),
+      });
+    }
+  }
+  return menu;
+}
+
+function openMoreMenuForTrackRow(moreBtn) {
+  const row = moreBtn.closest('.track-row');
+  if (!row) return;
+  const pl = getActivePlaylist();
+  const item = pl?.items.find((i) => i.id === row.dataset.id);
+  if (pl && item) openContextMenuFor(moreBtn, { title: item.title || '' }, trackMenuEntries(pl, item));
 }
 
 function initContextMenu() {
@@ -3126,7 +4238,7 @@ function initContextMenu() {
   });
   menu.addEventListener('contextmenu', (ev) => ev.preventDefault());
   document.addEventListener('pointerdown', (ev) => {
-    if (ctxMenu && !ev.target.closest('#context-menu')) closeContextMenu();
+    if (ctxMenu && !ev.target?.closest?.('#context-menu')) closeContextMenu();
   }, true);
   window.addEventListener('blur', closeContextMenu);
   window.addEventListener('resize', closeContextMenu);
@@ -3135,60 +4247,13 @@ function initContextMenu() {
   }, true);
 
   $('track-list').addEventListener('contextmenu', (ev) => {
-    const resultRow = ev.target.closest('.result-row');
-    if (resultRow) {
-      const source = resultRow.dataset.resultSource;
-      const index = Number(resultRow.dataset.resultIndex);
-      const item = findExternalResult(source, index);
-      if (!item) return;
-      const playable = isExternalPlayable(item);
-      const label = sourceNameFor(item.source);
-      const menu = [];
-      if (playable) {
-        menu.push({ label: 'Play now', icon: 'play', action: () => playExternalResult(source, index) });
-        menu.push({ label: 'Add to playlist', icon: 'plus', action: () => openAddToPlaylist([item], item.title) });
-        menu.push({ label: 'Export song', icon: 'download', action: () => exportSong(item) });
-      }
-      if (/^https?:\/\//.test(item.url || '')) {
-        menu.push({
-          label: `Open on ${label}`,
-          icon: 'external',
-          sep: playable,
-          action: () => window.open(item.url, '_blank', 'noopener'),
-        });
-      }
-      openContextMenu(ev, { title: item.title || '' }, menu);
-      return;
-    }
     const row = ev.target.closest('.track-row');
     if (!row) return;
     const pl = getActivePlaylist();
     if (!pl) return;
-    const itemId = row.dataset.id;
-    const item = pl.items.find((i) => i.id === itemId);
+    const item = pl.items.find((i) => i.id === row.dataset.id);
     if (!item) return;
-    const menu = [
-      { label: 'Play', icon: 'play', action: () => playTrackItem(itemId) },
-      { label: 'Play next', icon: 'next', action: () => queuePlayNext(pl.id, itemId) },
-      { label: 'Add to queue', icon: 'queue', action: () => queueAddFrom(pl.id, itemId) },
-      { label: 'Add to playlist', icon: 'plus', action: () => openAddToPlaylist([item], item.title) },
-    ];
-    if (offlineEligible(item)) {
-      menu.push({
-        label: item.offline ? 'Remove offline copy' : 'Make available offline',
-        icon: item.offline ? 'check' : 'download',
-        action: () => setOfflineCopy(item, !item.offline),
-      });
-    }
-    menu.push({ label: 'Export song', icon: 'download', action: () => exportSong(item) });
-    menu.push({
-      label: 'Remove from playlist',
-      icon: 'trash',
-      danger: true,
-      sep: true,
-      action: () => removeTrackFromPlaylist(pl.id, itemId),
-    });
-    openContextMenu(ev, { title: item.title || '' }, menu);
+    openContextMenu(ev, { title: item.title || '' }, trackMenuEntries(pl, item));
   });
 
   $('side-playlists').addEventListener('contextmenu', (ev) => {
@@ -3197,10 +4262,7 @@ function initContextMenu() {
       const gid = groupHead.dataset.groupId;
       const group = (state?.playlistGroups || []).find((g) => g.id === gid);
       if (!group) return;
-      openContextMenu(ev, { title: group.name }, [
-        { label: 'Rename group', icon: 'edit', action: () => renameGroupFlow(gid) },
-        { label: 'Delete group', icon: 'trash', danger: true, action: () => deleteGroupFlow(gid) },
-      ]);
+      openContextMenu(ev, { title: group.name }, groupMenuEntries(group));
       return;
     }
     const el = ev.target.closest('.side-item');
@@ -3208,17 +4270,7 @@ function initContextMenu() {
     const id = el.dataset.id;
     const pl = state?.playlists?.find((p) => p.id === id);
     if (!pl) return;
-    openContextMenu(ev, { title: pl.name }, [
-      { label: 'Play playlist', icon: 'play', action: () => playPlaylistFrom(id) },
-      { label: 'Play next', icon: 'next', action: () => queuePlayNext(id, null) },
-      { label: 'Add to queue', icon: 'queue', action: () => queueAddFrom(id, null) },
-      { label: 'Add to playlist', icon: 'plus', action: () => openAddToPlaylist(pl.items.slice(), pl.name) },
-      { label: 'Move to group', icon: 'folder', action: () => openGroupPicker(id) },
-      { label: 'Export playlist', icon: 'download', action: () => exportPlaylist(pl) },
-      { label: 'Change picture', icon: 'image', sep: true, action: () => openPictureEditor(id) },
-      { label: 'Rename', icon: 'edit', action: () => renamePlaylistFlow(id) },
-      { label: 'Delete', icon: 'trash', danger: true, action: () => deletePlaylistFlow(id) },
-    ]);
+    openContextMenu(ev, { title: pl.name }, playlistMenuEntries(pl));
   });
 
   $('queue-list').addEventListener('contextmenu', (ev) => {
@@ -3227,13 +4279,7 @@ function initContextMenu() {
     const index = Number(row.dataset.index);
     const entry = getQueueEntries()[index];
     if (!entry) return;
-    const menu = [{ label: 'Play now', icon: 'play', action: () => doOp('queue:jump', { index }) }];
-    if (entry.playlistId) {
-      menu.push({ label: 'Play next', icon: 'next', action: () => queuePlayNext(entry.playlistId, entry.itemId) });
-      menu.push({ label: 'Add to queue', icon: 'queue', action: () => queueAddFrom(entry.playlistId, entry.itemId) });
-    }
-    menu.push({ label: 'Add to playlist', icon: 'plus', action: () => openAddToPlaylist([entry.item], entry.item.title) });
-    openContextMenu(ev, { title: entry.item.title }, menu);
+    openContextMenu(ev, { title: entry.item.title }, queueMenuEntries(entry, index));
   });
 }
 
@@ -3422,39 +4468,20 @@ function toggleSortMenu() {
 }
 
 function updateSourceUi() {
-  const label = SOURCE_FILTERS.find((s) => s.value === externalFilter)?.label || 'YouTube Music';
-  const btnLabel = $('source-btn-label');
-  if (btnLabel) btnLabel.textContent = label;
-  const menu = $('source-menu');
-  if (menu) {
-    for (const opt of menu.querySelectorAll('[data-source]')) {
-      opt.setAttribute('aria-checked', opt.dataset.source === externalFilter ? 'true' : 'false');
-    }
+  const wrap = $('search-dialog-filters');
+  if (!wrap) return;
+  for (const btn of wrap.querySelectorAll('[data-search-source]')) {
+    btn.setAttribute('aria-pressed', btn.dataset.searchSource === externalFilter ? 'true' : 'false');
   }
 }
 
-function closeSourceMenu() {
-  const menu = $('source-menu');
-  const btn = $('btn-source');
-  if (menu) menu.hidden = true;
-  if (btn) btn.setAttribute('aria-expanded', 'false');
-}
-
-function toggleSourceMenu() {
-  const btn = $('btn-source');
-  const menu = $('source-menu');
-  if (!btn || !menu || btn.disabled) return;
-  closeSortMenu();
-  const open = menu.hidden;
-  menu.hidden = !open;
-  btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-}
-
-function setExternalFilter(value) {
+function setSearchSourceFilter(value) {
   externalFilter = SOURCE_FILTERS.some((s) => s.value === value) ? value : 'youtube';
-  closeSourceMenu();
   updateSourceUi();
-  if (state) renderLibrary();
+  const dlg = $('search-dialog');
+  const q = $('global-search-input')?.value.trim() || '';
+  if (dlg?.open && q) runDialogSearch(q, true);
+  else if (dlg?.open) renderSearchDialog();
 }
 
 async function sortActivePlaylistBy(by) {
@@ -3470,16 +4497,20 @@ async function sortActivePlaylistBy(by) {
 }
 
 function onKeyDown(ev) {
+  if (ev.defaultPrevented) return;
   if ($('app-dialog').open) return;
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
+    ev.preventDefault();
+    openSearchDialog();
+    return;
+  }
   if (ev.key === 'Escape' && ctxMenu) {
+    ev.preventDefault();
     closeContextMenu();
     return;
   }
-  if (ev.key === 'Escape' && !$('source-menu').hidden) {
-    closeSourceMenu();
-    return;
-  }
   if (ev.key === 'Escape' && !$('sort-menu').hidden) {
+    ev.preventDefault();
     closeSortMenu();
     return;
   }
@@ -3532,6 +4563,22 @@ function bindEvents() {
   }, 8000);
 
   $('side-playlists').addEventListener('click', (ev) => {
+    const moreBtn = ev.target.closest('[data-action="more"], [data-action="group-more"]');
+    if (moreBtn) {
+      ev.stopPropagation();
+      const groupHead = moreBtn.closest('.side-group-head');
+      if (groupHead) {
+        const group = (state?.playlistGroups || []).find((g) => g.id === groupHead.dataset.groupId);
+        if (group) openContextMenuFor(moreBtn, { title: group.name }, groupMenuEntries(group));
+        return;
+      }
+      const sideItem = moreBtn.closest('.side-item');
+      if (sideItem) {
+        const pl = state?.playlists?.find((p) => p.id === sideItem.dataset.id);
+        if (pl) openContextMenuFor(moreBtn, { title: pl.name }, playlistMenuEntries(pl));
+      }
+      return;
+    }
     const groupHead = ev.target.closest('.side-group-head');
     if (groupHead) {
       ev.stopPropagation();
@@ -3567,6 +4614,9 @@ function bindEvents() {
 
   $('btn-play-all').addEventListener('click', playAll);
   $('btn-shuffle-play').addEventListener('click', shufflePlay);
+  $('btn-open-search').addEventListener('click', openSearchDialog);
+  $('btn-your-radio').addEventListener('click', startYourRadio);
+  $('btn-recommend-autoplay').addEventListener('click', toggleRecommendAutoplay);
   $('btn-sort').addEventListener('click', (ev) => {
     ev.stopPropagation();
     toggleSortMenu();
@@ -3575,17 +4625,8 @@ function bindEvents() {
     const option = ev.target.closest('[data-sort]');
     if (option) sortActivePlaylistBy(option.dataset.sort);
   });
-  $('btn-source').addEventListener('click', (ev) => {
-    ev.stopPropagation();
-    toggleSourceMenu();
-  });
-  $('source-menu').addEventListener('click', (ev) => {
-    const option = ev.target.closest('[data-source]');
-    if (option) setExternalFilter(option.dataset.source);
-  });
   document.addEventListener('click', (ev) => {
     if (!ev.target.closest('#sort-wrap')) closeSortMenu();
-    if (!ev.target.closest('#source-wrap')) closeSourceMenu();
   });
   $('btn-undo-sort').addEventListener('click', async () => {
     if (!playlistUndo) return;
@@ -3599,31 +4640,58 @@ function bindEvents() {
 
   $('global-search-form').addEventListener('submit', (ev) => {
     ev.preventDefault();
-    runGlobalSearch();
+    const query = $('global-search-input').value.trim();
+    if (query) runDialogSearch(query, true);
   });
+  $('global-search-input').addEventListener('input', onDialogSearchInput);
   $('global-search-input').addEventListener('search', () => {
     const input = $('global-search-input');
-    if (externalSearch && !input.value.trim()) closeExternalSearch(true);
+    if (!input.value.trim()) onDialogSearchInput();
   });
-  $('btn-external-close').addEventListener('click', () => closeExternalSearch(true));
-
-  $('track-list').addEventListener('click', (ev) => {
-    const more = ev.target.closest('[data-action="more-results"]');
-    if (more) {
-      ev.stopPropagation();
-      if (!more.disabled) loadMoreExternalResults();
+  $('btn-search-dialog-close').addEventListener('click', closeSearchDialog);
+  $('search-dialog-filters').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-search-source]');
+    if (btn) setSearchSourceFilter(btn.dataset.searchSource);
+  });
+  $('btn-search-dialog-more').addEventListener('click', loadMoreDialogResults);
+  $('search-dialog-results').addEventListener('click', (ev) => {
+    const addBtn = ev.target.closest('[data-action="sd-add"]');
+    const row = ev.target.closest('.sd-row');
+    if (!row) return;
+    if (row.dataset.sdKind === 'local') {
+      if (!addBtn) playDialogLocal(Number(row.dataset.sdIndex));
       return;
     }
-    const resultRow = ev.target.closest('.result-row');
-    if (resultRow) {
-      const source = resultRow.dataset.resultSource;
-      const index = Number(resultRow.dataset.resultIndex);
-      if (ev.target.closest('[data-action="add-result"]')) {
-        ev.stopPropagation();
-        addExternalResult(source, index);
-      } else {
-        playExternalResult(source, index);
-      }
+    if (row.dataset.sdKind === 'external') {
+      const source = row.dataset.sdSource;
+      const index = Number(row.dataset.sdIndex);
+      if (addBtn) addDialogExternal(source, index);
+      else playDialogExternal(source, index);
+    }
+  });
+  $('search-dialog-results').addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    const row = ev.target.closest('.sd-row');
+    if (!row || ev.target.closest('button')) return;
+    ev.preventDefault();
+    row.click();
+  });
+  $('search-dialog-results').addEventListener('contextmenu', (ev) => {
+    const row = ev.target.closest('.sd-row');
+    if (!row || row.dataset.sdKind !== 'external') return;
+    const source = row.dataset.sdSource;
+    const index = Number(row.dataset.sdIndex);
+    const group = (dialogSearch.results || []).find((g) => g.source === source);
+    const item = group?.items?.[index];
+    if (!item) return;
+    openContextMenu(ev, { title: item.title || '' }, dialogExternalMenuEntries(item, source, index));
+  });
+
+  $('track-list').addEventListener('click', (ev) => {
+    const moreBtn = ev.target.closest('[data-action="more"]');
+    if (moreBtn) {
+      ev.stopPropagation();
+      openMoreMenuForTrackRow(moreBtn);
       return;
     }
     const row = ev.target.closest('.track-row');
@@ -3648,7 +4716,14 @@ function bindEvents() {
   $('queue-list').addEventListener('click', (ev) => {
     const row = ev.target.closest('.q-row');
     if (!row) return;
-    doOp('queue:jump', { index: Number(row.dataset.index) });
+    const index = Number(row.dataset.index);
+    if (ev.target.closest('[data-action="q-more"]')) {
+      ev.stopPropagation();
+      const entry = getQueueEntries()[index];
+      if (entry) openContextMenuFor(ev.target.closest('[data-action="q-more"]'), { title: entry.item.title || '' }, queueMenuEntries(entry, index));
+      return;
+    }
+    doOp('queue:jump', { index });
   });
   $('btn-clear-queue').addEventListener('click', () => doOp('queue:clear'));
 
@@ -3808,6 +4883,12 @@ function bindEvents() {
     if (ev.target === groupPickerDlg) closeGroupPicker();
   });
 
+  // Hide and restore the sidebars.
+  $('btn-hide-sidebar').addEventListener('click', () => doOp('settings:setLayout', { sidebarHidden: true }));
+  $('btn-hide-queue').addEventListener('click', () => doOp('settings:setLayout', { queueHidden: true }));
+  $('btn-show-sidebar').addEventListener('click', () => doOp('settings:setLayout', { sidebarHidden: false }));
+  $('btn-show-queue').addEventListener('click', () => doOp('settings:setLayout', { queueHidden: false }));
+
   // Export and import data
   $('btn-export-data').addEventListener('click', exportData);
   $('btn-import-data').addEventListener('click', () => $('import-file').click());
@@ -3827,13 +4908,30 @@ function bindEvents() {
   bindMediaEvents();
 }
 
+function applyExternalSeek(detail) {
+  const cur = getCurrentItem();
+  if (!cur || !detail) return;
+  if (detail.itemId && cur.item.id !== detail.itemId) return;
+  if (!(duration > 0)) return;
+  const target = Math.max(0, Math.min(duration, Number(detail.seconds) || 0));
+  seekTo(target);
+}
+
+window.addEventListener('veena:seek', (ev) => applyExternalSeek(ev.detail));
+try {
+  const barChannel = new BroadcastChannel('veena-player-bar');
+  barChannel.addEventListener('message', (ev) => {
+    if (ev.data?.type === 'seek') applyExternalSeek(ev.data);
+  });
+} catch {
+  // BroadcastChannel is optional (older browsers).
+}
+
 async function main() {
   setupStaticIcons();
   bindEvents();
 
-  chrome.runtime.onMessage.addListener((msg) => {
-    if (msg?.type === 'state:changed' && msg.state) applyState(msg.state);
-  });
+  onStateChanged((next) => applyState(next));
 
   try {
     const snap = await coreCall('snapshot');

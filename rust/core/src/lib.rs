@@ -45,6 +45,9 @@ fn dispatch(op: &str, input: &str) -> Result<Value, String> {
     match op {
         "snapshot" => Ok(engine.snapshot()),
         "search" => Ok(engine.search(&data)),
+        "recommend" => Ok(engine.recommend(&data)),
+        "radio:start" => engine.radio_start(&data),
+        "queue:appendItems" => engine.queue_append_items(&data),
         "search:ytm" => {
             let raw = data.get("raw").cloned().unwrap_or(Value::Null);
             Ok(json!({ "items": tracks_to_inputs(parse::parse_ytm_search(&raw)) }))
@@ -98,9 +101,12 @@ fn dispatch(op: &str, input: &str) -> Result<Value, String> {
         "playlist:setThumbnail" => engine.set_playlist_thumbnail(&data),
         "playlist:move" => engine.move_playlist(&data),
         "playlist:setGroup" => engine.set_playlist_group(&data),
+        "playlist:setPriority" => engine.set_playlist_priority(&data),
         "group:create" => engine.create_group(&data),
         "group:rename" => engine.rename_group(&data),
         "group:delete" => engine.delete_group(&data),
+        "group:move" => engine.move_group(&data),
+        "group:play" => engine.play_group(&data),
         "data:import" => engine.import_data(&data),
 
         // Items
@@ -109,6 +115,7 @@ fn dispatch(op: &str, input: &str) -> Result<Value, String> {
         "items:move" => engine.move_item(&data),
         "items:clear" => engine.clear_items(&data),
         "items:setOffline" => engine.set_item_offline(&data),
+        "items:setPriority" => engine.set_item_priority(&data),
 
         // Importers
         "import:youtube" => engine.import_youtube(&data),
@@ -132,6 +139,7 @@ fn dispatch(op: &str, input: &str) -> Result<Value, String> {
         "queue:jump" => engine.queue_jump(&data),
         "queue:move" => engine.queue_move(&data),
         "queue:clear" => Ok(engine.queue_clear()),
+        "queue:removeRecommended" => Ok(engine.queue_remove_recommended()),
         "queue:setPlaying" => Ok(engine.queue_set_playing(&data)),
 
         // Settings
@@ -139,6 +147,11 @@ fn dispatch(op: &str, input: &str) -> Result<Value, String> {
         "settings:setTarget" => engine.set_target(&data),
         "settings:setShowPageButton" => Ok(engine.set_show_page_button(&data)),
         "settings:setLayout" => Ok(engine.set_layout(&data)),
+        "settings:setRecommendAutoplay" => Ok(engine.set_recommend_autoplay(&data)),
+        "sidebar:setOrder" => engine.set_sidebar_order(&data),
+        "playlist:setExcludeFromRadio" => engine.set_playlist_exclude_from_radio(&data),
+        "items:setExcludeFromRadio" => engine.set_item_exclude_from_radio(&data),
+        "group:setExcludeFromRadio" => engine.set_group_exclude_from_radio(&data),
 
         // Listening history & Veena Recap
         "history:start" => engine.history_start(&data),

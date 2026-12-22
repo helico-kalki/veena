@@ -1,19 +1,29 @@
 # Veena
 
-Veena is a browser extension for Brave (and Chrome) that builds on Brave Playlist:
+Veena comes in four forms that share the same player, playlists and Rust/WASM core:
+
+- **Browser extension** for Brave (and Chrome) that builds on Brave Playlist. It adds media from YouTube Music, SoundCloud, Spotify and Mediathek pages, and has a toolbar popup.
+- **Self-hosted website** that runs without Brave or the extension. It serves the same player and Veena Recap from a small Node.js server, keeps the library on the server, and works on every device in a Tailscale network. See [Website (self-hosted)](#website-self-hosted) and the [Raspberry Pi setup tutorial](docs/raspberry-pi.md).
+- **Android app** that connects to your Veena server and adds six home-screen widgets: last track, last playlist, last group, a selected playlist, a selected track, and My radio.
+- **Windows and Linux desktop app** that starts the bundled Veena server and opens the player in its own window.
+
+Build and usage steps for the Android and desktop apps are in [docs/apps.md](docs/apps.md). GitHub Actions release setup is in [docs/releases.md](docs/releases.md).
+
+Extension features:
 
 - A full music player page with a cover/video stage, seek bar, volume, queue and keyboard shortcuts.
 - Artwork and video view: tracks show cover art by default. YouTube items and direct videos have a **Video** / **Artwork** button on the stage to switch views without reloading the player. In video view, a **Fullscreen** button plays the stage full screen. In fullscreen, the Fullscreen and Artwork buttons hide after a few seconds without mouse movement and come back when you move the cursor.
 - Automatic next track: when a track ends, the queue continues by itself. The **Preload** button (bolt icon, `P`) warms up the next track, and the player also preloads the next item in the background. The preloaded player is reused when the track starts.
 - Better playlists: create, rename, delete, sort, search, reorder by drag and drop, remove tracks, and drag sidebar playlists to sort them. The **Sort** button sits on the right, has a sort icon, and opens a custom menu with Title, Artist, Duration and Recently added. After a sort or a manual track reorder, an **Undo sort** / **Undo reorder** button restores the previous order.
-- Playlist groups: create groups with the folder button above the playlist list, drag playlists onto a group header or use **Move to group** in the playlist right-click menu, then collapse, expand, rename or delete groups. Deleting a group keeps its playlists in the library. Adding items or importing playlists never changes the playlist that is open in the player.
+- Playlist groups: create groups with the folder button above the playlist list, drag playlists onto a group header or use **Move to group** in the playlist right-click menu, then collapse, expand, rename or delete groups. Ungrouped playlists and groups share one sidebar order, and you can drag either kind to sort them independently of their type. Deleting a group keeps its playlists in the library. Adding items or importing playlists never changes the playlist that is open in the player.
+- Recommendations and **My radio**: start **My radio** in the sidebar for an endless mix of your library, frequent tracks and new suggestions. Use the **Autoplay recommendations** switch under the sidebar buttons to turn automatic recommendations after a playlist ends on or off. Tracks, playlists and playlist groups have **Exclude ... from My radio** / **Include ... in My radio** in their right-click menus.
 - Added-state indicators: the toolbar badge shows `✓` with the title **Veena — already added to Veena** when the page media is in your library, or `+` with **Veena — not added to Veena** when it is not. In-page add buttons change from **Add ... to Veena** to **Already added to Veena** (or **Playlist already added**), and the popup page card and playlist rows show **Already added** / **Not added** instead of song counts.
 - Playlist pictures: use **Edit picture** or right-click a playlist and choose **Change picture**. Pick an image file (it is cropped to a square and saved locally) or paste an image link, then save or remove it.
-- Search music and play without a playlist: the search bar at the top of the player sidebar searches YouTube Music, Spotify, SoundCloud, Deezer, ARD Mediathek and ZDF Mediathek. The default source filter is **YouTube Music**. The source picker button keeps its label and opens a custom menu with the same panel design as the Sort menu. Use **More results**, shown after the last result, to load another page for the active source (or for all sources). Search results do not show a Playlist label, Play all or Shuffle play; an **X** button in the top right closes the search. Click a result to play it right away in an independent queue — no playlist is needed and your playlists are not changed. Use `+` to add a playable result to the active playlist instead. **Right-click** a search result for **Play now**, **Add to playlist**, **Export song**, or **Open on ...**.
+- Search music and play without a playlist: click **Search** in the player sidebar (or press `Ctrl+K`) to open the large search dialog. It searches your library and online sources: YouTube Music, Spotify, SoundCloud, Deezer, ARD Mediathek and ZDF Mediathek. Source filter buttons sit inside the dialog; the default is **YouTube Music**, **All sources** shows every online provider, and **In library** shows only matches from your own playlists. Use **More results** inside the dialog to load another page for the active source (or for every source with more). The dialog stays open while you type, filter or load more; there is no separate full-results page. Click a result to play it right away in an independent queue — no playlist is needed and your playlists are not changed. Use `+` to add a playable result to the active playlist instead. **Right-click** a search result for **Play now**, **Add to playlist**, **Export song**, or **Open on ...**.
 - Make available offline: direct audio and video links (for example self-hosted MP3, WAV, MP4 files) can be saved as offline copies in the browser with the download button on the track row or the track menu. When an offline copy exists, playback uses the cached file. This feature is limited to direct media links only; it does not download tracks from YouTube, SoundCloud, Spotify, Deezer or ARD/ZDF.
 - Export and import playlists and songs: the **Export data** and **Import data** buttons at the bottom of the player sidebar save all playlists and songs (plus settings, queue and listening history) to a JSON file. You can also right-click a playlist and choose **Export playlist**, or right-click a track and choose **Export song**. On import, **Merge with my library** is the default: it adds missing playlists and songs and skips duplicates without removing or overwriting current data. Choose **Replace all data** in the dialog only when you want to overwrite the current library. Import accepts full exports, single playlist files, single song files and lists of playlists or songs.
-- Resizable layout: slide the edge of the playlist sidebar and the playback panel to change their widths. The player remembers both sizes.
-- Right-click menus on tracks, sidebar playlists and queue rows: Play / Play now, **Play next**, **Add to queue**, **Add to playlist**, Change picture (playlists), Remove, Rename, Delete.
+- Resizable layout: slide the edge of the playlist sidebar and the playback panel to change their widths. Each sidebar has a hide button; small restore buttons bring a hidden sidebar back. The player remembers both sizes and hidden states.
+- Right-click menus on tracks, sidebar playlists, groups and queue rows: Play / Play now, **Play next**, **Add to queue**, **Add to playlist**, **Exclude ... from My radio** / **Include ... in My radio**, Change picture (playlists), Remove, Rename, Delete.
 - **Play next** for a track or a whole playlist: it starts right after the current track ends, then normal order continues. **Add to queue** appends a track or a whole playlist from any playlist to the end of the current queue.
 - Shuffle and loop (repeat off / all / one), queue reordering.
 - SoundCloud support: add the playing track, or import a whole set, from an in-page button or the toolbar popup.
@@ -26,6 +36,52 @@ Veena is a browser extension for Brave (and Chrome) that builds on Brave Playlis
 - The interface uses the **Geist** font, bundled locally in `extension/fonts/` (SIL Open Font License 1.1).
 
 Veena stores its own library in `chrome.storage.local` (key `veena_state_v1`). It does not read or change Brave's built-in Playlist data.
+
+## Apps (Android, Windows, Linux)
+
+The apps reuse the self-hosted website and its Rust/WASM core. The Android app is a native WebView app with six home-screen widgets. The Windows and Linux app is an Electron window around a bundled local Veena server.
+
+```bash
+npm run app:android:build       # debug APK in apps/android/app/build/outputs/apk/debug/
+npm run app:desktop             # run the desktop app from source
+npm run app:desktop:build       # package the Windows and Linux desktop apps
+npm run app:windows:installer   # build branded Veena-Setup-<version>.exe (needs NSIS)
+```
+
+See [docs/apps.md](docs/apps.md) for server setup, widget sizes, installation and build details, and [docs/releases.md](docs/releases.md) for the GitHub Actions release workflow.
+
+## Website (self-hosted)
+
+The website lives in `server/` and `web/`. It reuses the extension's player, recap, styles, fonts, icons and `core.wasm`. The Rust core runs on the server, the library is saved to `/data/state.json`, and external search is proxied by the server so the browser has no CORS problems. The extension is not changed by the website and stays a separate tool; move a library between them with **Export data** and **Import data**.
+
+Run it locally (Node.js 20+, no `npm install` needed for the server):
+
+```bash
+VEENA_DATA_DIR=./data node server/server.mjs
+# open http://localhost:8787
+```
+
+```bash
+$env:VEENA_DATA_DIR="./data"
+node server/server.mjs
+```
+
+Or run it with Docker:
+
+```bash
+docker compose up -d --build
+# open http://localhost:8787
+```
+
+The Docker setup binds to `127.0.0.1:8787` by default. Set `VEENA_BIND=0.0.0.0` in `.env` to bind all interfaces, or publish it to your tailnet over HTTPS with `tailscale serve --bg 8787`.
+
+The step-by-step guide for a Raspberry Pi with Docker and Tailscale is in [docs/raspberry-pi.md](docs/raspberry-pi.md).
+
+How the website differs from the extension:
+
+- Add music with the Search button (type to search, click a result to play it now, or click `+` to add it to a playlist), or with **Import data** from an extension export. There is no toolbar button or in-page **Add to Veena** button on the website; use the extension for those.
+- Playlists, queue, settings and listening history live on the server, so every device that opens the website sees the same library. Offline media copies stay in each browser's IndexedDB.
+- There is no login screen. Keep the site on your Tailscale network; do not publish it with `tailscale funnel` unless you add authentication.
 
 ## Install (unpacked)
 
@@ -49,11 +105,11 @@ Requirements: Brave 159+ or Chrome 116+ (tested with Brave 159 and Chrome 159 on
   - **Right-click** a track, sidebar playlist, search result or queue row for its menu. Use **Play next** to queue a track or a playlist after the current track; the playback panel shows it under **Play next**. Use **Add to queue** to append it to the end of the playback panel, even if it comes from another playlist. Use **Add to playlist** to pick a target playlist (or create a new one) and add the track or all tracks of the playlist there. Playlist and track menus also have **Export playlist** and **Export song**; search result menus have **Play now**, **Add to playlist**, **Export song** and **Open on ...**.
   - To change a playlist picture, use **Edit picture** in the playlist header or right-click the playlist and choose **Change picture**. Choose an image file or paste an https image link, then click **Save**. **Remove picture** goes back to the default cover.
   - Use **Export data** in the sidebar footer to download a JSON backup of all playlists and songs. Use **Import data** to load a backup, single playlist, single song or a list of them. The dialog defaults to **Merge with my library**: imported playlists with the same name get the missing songs appended, other playlists are added, and existing playlists, pictures, settings, queue and history stay unchanged. Select **Replace all data** in the dialog to remove the current data first.
-  - Drag a sidebar playlist by its grip to change the order. Drag the vertical edges of the sidebar and playback panel to resize them.
+  - Drag a sidebar playlist or group by its grip to change the shared sidebar order; drop a playlist onto a group header to move it into that group. Drag the vertical edges of the sidebar and playback panel to resize them. Use the hide button in each sidebar to hide it; click the small restore button at the top corner to show it again.
   - Use the **bolt** button (or `P`) to preload the next track. Use the **Video / Artwork** button on the cover to switch views. In video view, use **Fullscreen** (or Exit fullscreen) to fill the screen. In fullscreen, the Fullscreen and Artwork buttons hide after a few idle seconds and show again when you move the mouse.
   - Use the **Sort** button on the right of the playlist header to open its custom sort menu.
   - Use the **Undo sort** button that appears after sorting or dragging tracks to restore the previous order.
-  - Type in the **Search music...** bar at the top of the sidebar and press Enter to search music sources. Results open with the **YouTube Music** filter selected; use the source menu to show **All sources**, Spotify, SoundCloud, Deezer, ARD Mediathek or ZDF Mediathek. Click **More results** at the end of the list to append more results from the active source (or from every source that has more). Search results show only the search filter and an **X** button in the top right; these close the search and return to the playlist. Click a result to play it in the independent queue without adding it to a playlist, or click `+` to add it to the active playlist.
+  - Click **Search** in the sidebar (or press `Ctrl+K`) to open the search dialog. It opens with the **YouTube Music** filter selected; use the filter buttons inside the dialog to switch to **All sources**, **In library**, Spotify, SoundCloud, Deezer, ARD Mediathek or ZDF Mediathek. Click **More results** inside the dialog to append more results from the active source (or from every source that has more). While the dialog is open, click a result to play it in the independent queue without adding it to a playlist, or click `+` to add it to the active playlist. The dialog stays open until you close it with the X button or `Esc`.
   - **Offline copies**: a download button appears on tracks with a direct audio/video link. Click it to save the file in the browser, or right-click the track and choose **Make available offline**. The button changes to a check mark when the copy is saved. Click it again or choose **Remove offline copy** to delete the cached file. Offline copies are stored in the browser's IndexedDB for this extension and are not included in **Export data**; after **Import data**, saved offline flags are cleared and old cached files are removed.
 - **Veena Recap**: open it from the **Veena Recap** button at the bottom of the player sidebar. The popup top bar has no Recap button.
   - The player records each listening session (track, playlist, time of day, day, listened seconds) locally as you play. Recap turns that history into a story deck.
@@ -75,6 +131,16 @@ Requirements: Brave 159+ or Chrome 116+ (tested with Brave 159 and Chrome 159 on
 ## Project layout
 
 ```
+web/
+  ui-shared.js          Website adapter: maps extension messaging calls to the server API
+server/
+  server.mjs            Website server: static files, /api/core, /api/search, SSE state events
+  core-store.mjs        Owns the WASM core, serializes operations, saves /data/state.json
+  search.mjs            External search providers (YouTube Music, Spotify, SoundCloud, Deezer, ARD/ZDF)
+docs/
+  raspberry-pi.md       Tutorial: website on a Raspberry Pi with Docker and Tailscale
+  apps.md               Android and desktop app setup, builds and widgets
+  releases.md           GitHub Actions setup for app releases
 extension/
   manifest.json         Manifest V3 configuration
   background.js         Service worker: owns the WASM core, storage, messaging
@@ -106,6 +172,8 @@ scripts/
 tests/
   core.test.mjs         Node tests that call the WASM core directly
   e2e.test.mjs          Headless browser end-to-end test of the extension
+Dockerfile              Builds the website container (Node.js 20 Alpine)
+docker-compose.yml      Runs the website with a persistent veena-data volume
 ```
 
 ## Build and test
@@ -125,7 +193,7 @@ npm run test:e2e            # loads the extension in headless Chrome and runs th
 CHROME_PATH="C:/Program Files/BraveSoftware/Brave-Browser/Application/brave.exe" npm run test:e2e
 ```
 
-The end-to-end test needs network access because it imports a real public YouTube Music playlist, a real public SoundCloud set, real public Spotify track and playlist pages, and searches providers. It has 28 steps and checks that the extension's in-page buttons (including **Already added** states and the toolbar badge), popup (including added/not-added rows and the page status badge), player (including preload, auto-advance after a real YouTube video ends, play next, context menus, add to queue, add to playlist without jumping playlists, sidebar drag sorting, playlist groups, resizing, artwork default, icon-only video/artwork/fullscreen buttons, fullscreen with idle-hiding controls, paused equalizer, custom sort menu, undo sort, external search with the YouTube Music default and the custom source picker, More results at the end, search results without Play all/Play shuffle/Playlist label, X close button, independent playback without a playlist, remaining search sources, search result context menu, offline copying of a direct track and playback from the cache, playlist picture editor, full and single playlist/song export, import merge with duplicate skipping and explicit replace), page-button setting, Spotify import and embed, SoundCloud playback, ARD and ZDF Mediathek video pages, and Veena Recap (history recorded from real playback, slide deck, period switch, copy recap, reset history) work.
+The end-to-end test needs network access because it imports a real public YouTube Music playlist, a real public SoundCloud set, real public Spotify track and playlist pages, and searches providers. It has 28 steps and checks that the extension's in-page buttons (including **Already added** states and the toolbar badge), popup (including added/not-added rows and the page status badge), player (including preload, auto-advance after a real YouTube video ends, play next, context menus, add to queue, add to playlist without jumping playlists, sidebar drag sorting, playlist groups, resizing, artwork default, icon-only video/artwork/fullscreen buttons, fullscreen with idle-hiding controls, paused equalizer, custom sort menu, undo sort, search dialog with the YouTube Music default, source filter buttons and More results inside the dialog, independent playback without a playlist, remaining search sources, search result context menu, offline copying of a direct track and playback from the cache, playlist picture editor, full and single playlist/song export, import merge with duplicate skipping and explicit replace), page-button setting, Spotify import and embed, SoundCloud playback, ARD and ZDF Mediathek video pages, and Veena Recap (history recorded from real playback, slide deck, period switch, copy recap, reset history) work.
 
 ## How the main features work
 
@@ -138,9 +206,9 @@ The end-to-end test needs network access because it imports a real public YouTub
 - **Independent search player**: `queue:playIndependent` takes the visible search results plus the clicked index, normalizes full track snapshots into `queue.extra` entries with no playlist id, and starts playback. The queue has no playlist id and is kept valid without a playlist; `queue:next`, `queue:prev`, `queue:jump`, history and the queue panel all work with these snapshot entries. Playlists are never modified by clicking a search result.
 - **Offline copies**: only items with `source: "direct"` and an http(s) media URL can be cached. The player fetches the file, stores the `Blob` in IndexedDB (`veena_offline_v1`, store `media`) and calls `items:setOffline` to set the item flag after the download succeeds. Direct playback resolves a cached blob object URL when the flag is set; otherwise it uses the original URL. The Rust core rejects offline flags for non-direct sources and clears all offline flags on import because files are not part of the JSON export. Removing a track, deleting its playlist, removing its offline copy, or importing data removes the cached blob.
 - **Playlist pictures**: `playlist:setThumbnail` stores an http(s) link or an embedded `data:image/...;base64` picture. Files chosen in the editor are drawn to a 512×512 square canvas and saved as JPEG data URLs. The Rust core rejects other URL forms and drops invalid pictures during state normalization.
-- **Export and import playlists and songs**: **Export data** downloads `veena-data-YYYY-MM-DD.json` with `{ app: "veena", kind: "veena-data", version: 1, state }`. **Export playlist** downloads `veena-playlist-<name>.json` with the playlist and its songs; **Export song** downloads `veena-song-<title>.json` with one song. Offline flags, internal ids and settings are not needed in single-item files. **Import data** accepts full exports, raw state, single playlist files, single song files, arrays of playlists or songs, and plain playlist/song objects. The dialog defaults to merge. In merge mode, `data:import` with `mode: "merge"` adds new playlists and appends missing songs to playlists with the same name, skips duplicates by source id, ignores imported settings/history, keeps offline flags off, and leaves the current queue, settings and active playlist unchanged. Replace mode (`mode: "replace"`) replaces the whole state as before, clears offline copies and stops playback.
+- **Export and import playlists and songs**: **Export data** downloads `veena-data-YYYY-MM-DD_HH-mm-ss.json` with `{ app: "veena", kind: "veena-data", version: 1, exportedAt, state }`; `exportedAt` is the UTC ISO time of the export. **Export playlist** downloads `veena-playlist-<name>-YYYY-MM-DD_HH-mm-ss.json` with the playlist, its `createdAt`/`updatedAt` times and its songs; **Export song** downloads `veena-song-<title>-YYYY-MM-DD_HH-mm-ss.json` with one song. Song entries include their `addedAt` time. Offline flags, internal ids and settings are not needed in single-item files. **Import data** accepts full exports, raw state, single playlist files, single song files, arrays of playlists or songs, and plain playlist/song objects. The dialog defaults to merge. In merge mode, `data:import` with `mode: "merge"` adds new playlists and appends missing songs to playlists with the same name, skips duplicates by source id, ignores imported settings/history, keeps offline flags off, and leaves the current queue, settings and active playlist unchanged. Replace mode (`mode: "replace"`) replaces the whole state as before, clears offline copies and stops playback.
 - **Undo sort**: the player remembers the track id order before a sort or drag reorder. **Undo** calls `playlist:restoreOrder` in the Rust core, which puts the items back in that order and keeps any track added after the change at the end.
-- **Search**: `search:external` in the service worker asks the selected sources in parallel: YouTube Music, Spotify, SoundCloud, Deezer, ARD Mediathek and ZDF Mediathek. YouTube Music uses its public InnerTube search API with the `WEB_REMIX` client and follows continuation tokens from **More results**. SoundCloud reads the public `apiClient` id from its search page and calls `api-v2.soundcloud.com/search/tracks`, following `next_href`. Spotify requests an anonymous web-player token (signed with the same TOTP method the web player uses), then calls the public `searchDesktop` query with offset paging. Deezer calls the public `api.deezer.com/search` endpoint (12 results, 30-second preview URLs, offset paging). ARD and ZDF use the public MediathekViewWeb query API and return public video URLs. Raw responses for YouTube Music, SoundCloud, Spotify, Deezer and Mediathek are parsed in Rust (`search:ytm`, `search:soundcloud`, `search:spotify`, `search:deezer`, `search:mediathek`). Adding a result uses the existing `items:add` operation, while clicking a result uses `queue:playIndependent`. The **More results** button renders after the last result group; search mode hides the Playlist label, Play all and Shuffle play buttons and shows the X close button in the top right.
+- **Search**: `search:external` in the service worker asks the selected sources in parallel: YouTube Music, Spotify, SoundCloud, Deezer, ARD Mediathek and ZDF Mediathek. YouTube Music uses its public InnerTube search API with the `WEB_REMIX` client and follows continuation tokens from **More results**. SoundCloud reads the public `apiClient` id from its search page and calls `api-v2.soundcloud.com/search/tracks`, following `next_href`. Spotify requests an anonymous web-player token (signed with the same TOTP method the web player uses), then calls the public `searchDesktop` query with offset paging. Deezer calls the public `api.deezer.com/search` endpoint (12 results, 30-second preview URLs, offset paging). ARD and ZDF use the public MediathekViewWeb query API and return public video URLs. Raw responses for YouTube Music, SoundCloud, Spotify, Deezer and Mediathek are parsed in Rust (`search:ytm`, `search:soundcloud`, `search:spotify`, `search:deezer`, `search:mediathek`). Adding a result uses the existing `items:add` operation, while clicking a result uses `queue:playIndependent`. The search dialog contains the source filter buttons (including **In library**) and the **More results** button; there is no separate full-results page.
 - **ARD/ZDF Mediathek pages**: `content/mediathek.js` reads the page title, picture, duration and stream URLs for `ardmediathek.de`, `zdf.de`, `zdfheute.de` and `zdfmediathek.de` video pages. It prefers a direct progressive MP4 URL from the page. For HLS-only pages (for example ZDF), it sends `mediathek:resolve` to the service worker, which searches MediathekViewWeb for the matching public item and returns its direct MP4 URL. The in-page button and the popup both use the same provider via `veena:getPageMedia`, then add the video with `items:add`.
 - **Paused equalizer and fullscreen controls**: track and queue equalizer bars get a `paused` class when the queue is not playing; the CSS removes their animation so they stay still. In fullscreen, moving the pointer clears `fs-idle` and restarts a 2.5-second timer; when the timer ends, `.fs-idle` fades out the stage buttons and lets pointer movement wake them again.
 - **Artwork and video**: artwork is the default for every track. YouTube and direct video items keep their frame/media loaded while artwork is shown, so switching views does not restart playback. **Fullscreen** uses the browser Fullscreen API on the cover stage.

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Veena</string>
+    <string name="widget_last_track">Veena: Last track played</string>
+    <string name="widget_last_playlist">Veena: Last playlist played</string>
+    <string name="widget_last_group">Veena: Last playlist group played</string>
+    <string name="widget_selected_playlist">Veena: My playlist</string>
+    <string name="widget_selected_track">Veena: My track</string>
+    <string name="widget_radio">Veena: My radio</string>
+    <string name="widget_last_track_desc">Shows the last track you played with a play button.</string>
+    <string name="widget_last_playlist_desc">Shows the last playlist you played with a play button.</string>
+    <string name="widget_last_group_desc">Shows the last playlist group you played with a play button.</string>
+    <string name="widget_selected_playlist_desc">Shows a playlist you choose with a play button.</string>
+    <string name="widget_selected_track_desc">Shows a track you choose with a play button.</string>
+    <string name="widget_radio_desc">Starts My radio with a play button.</string>
+</resources>

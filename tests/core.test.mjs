@@ -99,3 +99,20 @@ test('wasm core: re-init restores persisted state', async () => {
   const res = core.call('playlist:create', { name: 'Next', now: 5 });
   assert.equal(res.playlistId, 'pl_4');
 });
+
+test('wasm core: hidden sidebars persist across reloads', async () => {
+  const core = await createCore(wasm);
+  core.call('init', { seed: 3, now: 1 });
+  let res = core.call('settings:setLayout', { sidebarHidden: true, queueHidden: true });
+  assert.equal(res.state.settings.sidebarHidden, true);
+  assert.equal(res.state.settings.queueHidden, true);
+
+  core.call('init', { state: JSON.parse(JSON.stringify(res.state)), seed: 4, now: 2 });
+  res = core.call('snapshot');
+  assert.equal(res.state.settings.sidebarHidden, true);
+  assert.equal(res.state.settings.queueHidden, true);
+
+  res = core.call('settings:setLayout', { sidebarHidden: false, queueHidden: false });
+  assert.equal(res.state.settings.sidebarHidden, false);
+  assert.equal(res.state.settings.queueHidden, false);
+});

@@ -1,0 +1,8 @@
+.git
+node_modules
+data
+tests
+rust/core/target
+tests/out-*.png
+*.log
+.env

@@ -39,3 +39,28 @@ pub fn shuffle<T>(rng: &mut Rng, slice: &mut [T]) {
         slice.swap(i, j);
     }
 }
+
+/// Weighted shuffle (Efraimidis-Spirakis): items with a larger weight are more
+/// likely to be placed earlier. Equal weights behave like a normal shuffle.
+pub fn weighted_shuffle<T: Clone, F>(rng: &mut Rng, slice: &mut [T], weight: F)
+where
+    F: Fn(&T) -> f64,
+{
+    let n = slice.len();
+    if n < 2 {
+        return;
+    }
+    let mut keys: Vec<(f64, usize)> = Vec::with_capacity(n);
+    for (i, item) in slice.iter().enumerate() {
+        let w = weight(item);
+        let w = if w.is_finite() && w > 0.0 { w } else { 1.0 };
+        // Uniform value in (0, 1), then key = ln(u) / weight.
+        let u = ((rng.next_u64() >> 11) as f64 + 0.5) / 9_007_199_254_740_992.0;
+        keys.push((u.ln() / w, i));
+    }
+    keys.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let original = slice.to_vec();
+    for (dst, (_, src)) in keys.into_iter().enumerate() {
+        slice[dst] = original[src].clone();
+    }
+}

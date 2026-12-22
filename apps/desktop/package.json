@@ -1,0 +1,19 @@
+{
+  "name": "veena-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Veena desktop app for Windows and Linux",
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "start": "electron .",
+    "build": "node build.mjs",
+    "build:win": "node build.mjs win32",
+    "build:installer": "node ../../scripts/build-windows-installer.mjs",
+    "build:linux": "node build.mjs linux"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.8.2"
+  }
+}

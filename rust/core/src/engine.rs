@@ -2,7 +2,7 @@
 
 use crate::model::*;
 use crate::parse::{self, clean_text, ParsedPlaylist, ParsedTrack};
-use crate::rng::{shuffle, Rng};
+use crate::rng::{weighted_shuffle, Rng};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -38,6 +38,15 @@ fn json_state(state: &State) -> Value {
     json!({ "state": state })
 }
 
+/// Priority factors are stored between 0.1 and 10.0 (1.0 = normal).
+fn normalized_priority(value: f64) -> f64 {
+    if !value.is_finite() || value <= 0.0 {
+        1.0
+    } else {
+        ((value.clamp(0.1, 10.0)) * 100.0).round() / 100.0
+    }
+}
+
 /// Playlist and track pictures must be http(s) links or small embedded images.
 fn valid_image_url(value: &str) -> bool {
     let t = value.trim();
@@ -56,6 +65,87 @@ fn valid_image_url(value: &str) -> bool {
             || rest.starts_with("gif;base64,");
     }
     false
+}
+
+fn norm_key(source: &str, source_id: &str, url: &str, title: &str, artist: &str) -> String {
+    let source_l = source.trim().to_lowercase();
+    let sid = source_id.trim().to_lowercase();
+    if !sid.is_empty() {
+        return format!("{}|{}", source_l, sid);
+    }
+    let u = url.trim().to_lowercase();
+    if !u.is_empty() {
+        return format!("url|{}", u);
+    }
+    format!(
+        "ta|{}|{}",
+        title.trim().to_lowercase(),
+        artist.trim().to_lowercase()
+    )
+}
+
+fn item_key(item: &Item) -> String {
+    norm_key(&item.source, &item.source_id, &item.url, &item.title, &item.artist)
+}
+
+fn record_key(rec: &PlayRecord) -> String {
+    norm_key(&rec.source, &rec.source_id, &rec.url, &rec.title, &rec.artist)
+}
+
+fn title_tokens(title: &str, album: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "the", "and", "feat", "from", "with", "remaster", "remastered", "version", "official", "video", "audio",
+        "lyric", "lyrics", "live", "mix", "original", "edit", "extended", "radio", "song", "songs", "music",
+        "track", "album", "single",
+    ];
+    let mut out: Vec<String> = Vec::new();
+    for part in format!("{} {}", title, album).split(|c: char| !c.is_alphanumeric()) {
+        let token = part.trim().to_lowercase();
+        if token.len() < 3 || STOP.contains(&token.as_str()) {
+            continue;
+        }
+        if !out.contains(&token) {
+            out.push(token);
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn score_candidate(
+    title: &str,
+    artist: &str,
+    album: &str,
+    source: &str,
+    key: &str,
+    priority: f64,
+    play_counts: &HashMap<String, u64>,
+    seed_artists: &HashMap<String, f64>,
+    seed_tokens: &HashSet<String>,
+    seed_sources: &HashSet<String>,
+    radio: bool,
+) -> f64 {
+    let mut score = if radio { 1.0 } else { 0.35 };
+    let artist_l = artist.trim().to_lowercase();
+    if !artist_l.is_empty() {
+        if let Some(w) = seed_artists.get(&artist_l) {
+            score += 2.5 * w.min(4.0);
+        }
+    }
+    let shared = title_tokens(title, album)
+        .iter()
+        .filter(|t| seed_tokens.contains(t.as_str()))
+        .count();
+    score += shared as f64 * 0.9;
+    if seed_sources.contains(&source.trim().to_lowercase()) {
+        score += 0.4;
+    }
+    let plays = play_counts.get(key).copied().unwrap_or(0);
+    if plays > 0 {
+        score += (1.0 + plays as f64).ln() * if radio { 2.5 } else { 1.2 };
+    }
+    score += (priority - 1.0) * 0.3;
+    score
 }
 
 impl Engine {
@@ -98,6 +188,7 @@ impl Engine {
             if pl.group_id.as_deref().map(|g| !valid_groups.contains(g)).unwrap_or(false) {
                 pl.group_id = None;
             }
+            pl.priority_factor = normalized_priority(pl.priority_factor);
         }
         for pl in &mut self.state.playlists {
             if let Some(t) = &pl.thumbnail {
@@ -111,6 +202,7 @@ impl Engine {
                         it.thumbnail = None;
                     }
                 }
+                it.priority_factor = normalized_priority(it.priority_factor);
             }
         }
         if !self.state.settings.volume.is_finite() {
@@ -189,7 +281,100 @@ impl Engine {
                 .clone()
                 .or_else(|| self.state.playlists.first().map(|p| p.id.clone()));
         }
+        self.normalize_sidebar_order();
         self.sync_queue();
+    }
+
+    /// Keep the mixed top-level sidebar order valid. New groups and ungrouped
+    /// playlists are added at the end in their existing order.
+    fn normalize_sidebar_order(&mut self) {
+        let group_ids: HashSet<String> = self
+            .state
+            .playlist_groups
+            .iter()
+            .map(|g| g.id.clone())
+            .collect();
+        let grouped: HashSet<String> = self
+            .state
+            .playlists
+            .iter()
+            .filter(|p| p.group_id.as_ref().map(|g| group_ids.contains(g)).unwrap_or(false))
+            .map(|p| p.id.clone())
+            .collect();
+        let mut valid_tokens: HashSet<String> = self
+            .state
+            .playlist_groups
+            .iter()
+            .map(|g| format!("group:{}", g.id))
+            .collect();
+        let mut default_order: Vec<String> = Vec::new();
+        for pl in &self.state.playlists {
+            if !grouped.contains(&pl.id) {
+                let token = format!("playlist:{}", pl.id);
+                if valid_tokens.insert(token.clone()) {
+                    default_order.push(token);
+                }
+            }
+        }
+        for group in &self.state.playlist_groups {
+            let token = format!("group:{}", group.id);
+            if valid_tokens.insert(token.clone()) {
+                default_order.push(token);
+            }
+        }
+        let valid_tokens: HashSet<String> = self
+            .state
+            .playlist_groups
+            .iter()
+            .map(|g| format!("group:{}", g.id))
+            .chain(
+                self.state
+                    .playlists
+                    .iter()
+                    .filter(|p| !grouped.contains(&p.id))
+                    .map(|p| format!("playlist:{}", p.id)),
+            )
+            .collect();
+        let mut order: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for raw in &self.state.settings.sidebar_order {
+            let token = raw.trim().to_string();
+            if valid_tokens.contains(&token) && seen.insert(token.clone()) {
+                order.push(token);
+            }
+        }
+        for token in default_order {
+            if seen.insert(token.clone()) {
+                order.push(token);
+            }
+        }
+        self.state.settings.sidebar_order = order;
+    }
+
+    /// Keys excluded from "My radio" by track, playlist or group flags.
+    fn radio_excluded_keys(&self) -> HashSet<String> {
+        let excluded_groups: HashSet<String> = self
+            .state
+            .playlist_groups
+            .iter()
+            .filter(|g| g.exclude_from_radio)
+            .map(|g| g.id.clone())
+            .collect();
+        let mut out = HashSet::new();
+        for pl in &self.state.playlists {
+            let group_excluded = pl
+                .group_id
+                .as_ref()
+                .map(|g| excluded_groups.contains(g))
+                .unwrap_or(false);
+            let whole_playlist = pl.exclude_from_radio || group_excluded;
+            for it in &pl.items {
+                if whole_playlist || it.exclude_from_radio {
+                    out.insert(item_key(it));
+                }
+            }
+        }
+        out
     }
 
     fn new_id(&mut self, prefix: &str) -> String {
@@ -245,6 +430,7 @@ impl Engine {
                 self.state.queue.current_extra = None;
                 self.state.queue.is_playing = false;
                 self.state.queue.next_up = None;
+                self.state.queue.radio = false;
             } else if self.state.queue.current_extra.is_none() {
                 self.state.queue.current_extra = Some(0);
             }
@@ -449,10 +635,15 @@ impl Engine {
             source: clean_opt(str_field(data, "source")),
             source_url: clean_opt(str_field(data, "sourceUrl")),
             group_id,
+            priority_factor: 1.0,
+            exclude_from_radio: false,
             created_at: now,
             updated_at: now,
             items: Vec::new(),
         };
+        if pl.group_id.is_none() {
+            self.state.settings.sidebar_order.push(format!("playlist:{}", id));
+        }
         self.state.playlists.push(pl);
         let activate = data.get("activate").and_then(Value::as_bool).unwrap_or(true);
         if activate {
@@ -479,8 +670,10 @@ impl Engine {
         self.state.playlist_groups.push(PlaylistGroup {
             id: id.clone(),
             name: name.clone(),
+            exclude_from_radio: false,
             created_at: now,
         });
+        self.state.settings.sidebar_order.push(format!("group:{}", id));
         let mut out = json_state(&self.state);
         out["groupId"] = json!(id);
         out["name"] = json!(name);
@@ -513,6 +706,7 @@ impl Engine {
                 pl.group_id = None;
             }
         }
+        self.normalize_sidebar_order();
         Ok(json_state(&self.state))
     }
 
@@ -530,7 +724,151 @@ impl Engine {
         };
         pl.group_id = group_id;
         pl.updated_at = now;
+        self.normalize_sidebar_order();
         Ok(json_state(&self.state))
+    }
+
+    /// Replace the mixed top-level sidebar order. Tokens are "playlist:<id>"
+    /// and "group:<id>". Invalid or duplicate tokens are ignored.
+    pub fn set_sidebar_order(&mut self, data: &Value) -> Result<Value, String> {
+        let Some(arr) = data.get("order").and_then(Value::as_array) else {
+            return Err("Sidebar order is required".into());
+        };
+        self.state.settings.sidebar_order = arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .collect();
+        self.normalize_sidebar_order();
+        Ok(json_state(&self.state))
+    }
+
+    pub fn set_playlist_exclude_from_radio(&mut self, data: &Value) -> Result<Value, String> {
+        let id = str_field(data, "id").unwrap_or("").to_string();
+        let excluded = data.get("excluded").and_then(Value::as_bool).unwrap_or(false);
+        let now = timestamp(data);
+        let Some(pl) = self.state.playlist_mut(&id) else {
+            return Err("Playlist not found".into());
+        };
+        pl.exclude_from_radio = excluded;
+        pl.updated_at = now;
+        Ok(json_state(&self.state))
+    }
+
+    pub fn set_item_exclude_from_radio(&mut self, data: &Value) -> Result<Value, String> {
+        let playlist_id = str_field(data, "playlistId").unwrap_or("");
+        let item_id = str_field(data, "itemId").unwrap_or("");
+        let excluded = data.get("excluded").and_then(Value::as_bool).unwrap_or(false);
+        let now = timestamp(data);
+        let Some(pl) = self.state.playlist_mut(playlist_id) else {
+            return Err("Playlist not found".into());
+        };
+        let Some(item) = pl.items.iter_mut().find(|it| it.id == item_id) else {
+            return Err("Track not found".into());
+        };
+        item.exclude_from_radio = excluded;
+        pl.updated_at = now;
+        Ok(json_state(&self.state))
+    }
+
+    pub fn set_group_exclude_from_radio(&mut self, data: &Value) -> Result<Value, String> {
+        let id = str_field(data, "id").unwrap_or("").to_string();
+        let excluded = data.get("excluded").and_then(Value::as_bool).unwrap_or(false);
+        let Some(group) = self.state.playlist_groups.iter_mut().find(|g| g.id == id) else {
+            return Err("Group not found".into());
+        };
+        group.exclude_from_radio = excluded;
+        Ok(json_state(&self.state))
+    }
+
+    pub fn set_playlist_priority(&mut self, data: &Value) -> Result<Value, String> {
+        let id = str_field(data, "id").unwrap_or("").to_string();
+        let now = timestamp(data);
+        let raw = data
+            .get("priorityFactor")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| "Priority factor is required".to_string())?;
+        if !raw.is_finite() {
+            return Err("Priority factor must be a number".into());
+        }
+        let Some(pl) = self.state.playlist_mut(&id) else {
+            return Err("Playlist not found".into());
+        };
+        pl.priority_factor = normalized_priority(raw);
+        pl.updated_at = now;
+        Ok(json_state(&self.state))
+    }
+
+    pub fn move_group(&mut self, data: &Value) -> Result<Value, String> {
+        let from = data.get("from").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
+        let to = data.get("to").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
+        let len = self.state.playlist_groups.len();
+        if from >= len || to >= len {
+            return Err("Move index out of range".into());
+        }
+        let group = self.state.playlist_groups.remove(from);
+        self.state.playlist_groups.insert(to, group);
+        Ok(json_state(&self.state))
+    }
+
+    /// Play every track in a playlist group, in group order or shuffled.
+    /// Playlist and track priority factors change shuffle weights.
+    pub fn play_group(&mut self, data: &Value) -> Result<Value, String> {
+        let group_id = str_field(data, "groupId")
+            .map(str::to_string)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Group is required".to_string())?;
+        if !self.group_exists(&group_id) {
+            return Err("Group not found".into());
+        }
+        let mut entries: Vec<QueueEntry> = Vec::new();
+        let mut weights: HashMap<(String, String), f64> = HashMap::new();
+        for pl in &self.state.playlists {
+            if pl.group_id.as_deref() != Some(group_id.as_str()) {
+                continue;
+            }
+            let pl_weight = normalized_priority(pl.priority_factor);
+            for item in &pl.items {
+                entries.push(QueueEntry {
+                    playlist_id: pl.id.clone(),
+                    item_id: item.id.clone(),
+                    item: None,
+                    recommended: false,
+                });
+                weights.insert(
+                    (pl.id.clone(), item.id.clone()),
+                    pl_weight * normalized_priority(item.priority_factor),
+                );
+            }
+        }
+        if entries.is_empty() {
+            return Err("This group has no tracks".into());
+        }
+        let count = entries.len();
+        let shuffle_group = data.get("shuffle").and_then(Value::as_bool) == Some(true);
+        let should_shuffle = shuffle_group || self.state.queue.shuffle;
+        if should_shuffle {
+            weighted_shuffle(&mut self.rng, &mut entries, |e| {
+                weights
+                    .get(&(e.playlist_id.clone(), e.item_id.clone()))
+                    .copied()
+                    .unwrap_or(1.0)
+            });
+        }
+        self.state.queue.playlist_id = None;
+        self.state.queue.item_ids.clear();
+        self.state.queue.current = None;
+        self.state.queue.extra = entries;
+        self.state.queue.current_extra = Some(0);
+        self.state.queue.next_up = None;
+        self.state.queue.is_playing = true;
+        self.state.queue.radio = false;
+        if shuffle_group {
+            self.state.queue.shuffle = true;
+        }
+        self.remember_current();
+        let mut out = json_state(&self.state);
+        out["count"] = json!(count);
+        Ok(out)
     }
 
     pub fn move_playlist(&mut self, data: &Value) -> Result<Value, String> {
@@ -586,6 +924,27 @@ impl Engine {
         };
         pl.thumbnail = thumbnail;
         pl.updated_at = now;
+        Ok(json_state(&self.state))
+    }
+
+    /// Set the shuffle priority factor of one track in a playlist.
+    pub fn set_item_priority(&mut self, data: &Value) -> Result<Value, String> {
+        let playlist_id = str_field(data, "playlistId").unwrap_or("").to_string();
+        let item_id = str_field(data, "itemId").unwrap_or("").to_string();
+        let raw = data
+            .get("priorityFactor")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| "Priority factor is required".to_string())?;
+        if !raw.is_finite() {
+            return Err("Priority factor must be a number".into());
+        }
+        let Some(pl) = self.state.playlist_mut(&playlist_id) else {
+            return Err("Playlist not found".into());
+        };
+        let Some(item) = pl.items.iter_mut().find(|i| i.id == item_id) else {
+            return Err("Item not found".into());
+        };
+        item.priority_factor = normalized_priority(raw);
         Ok(json_state(&self.state))
     }
 
@@ -691,6 +1050,7 @@ impl Engine {
                     self.state.playlist_groups.push(PlaylistGroup {
                         id: id.clone(),
                         name: unique,
+                        exclude_from_radio: imp_group.exclude_from_radio,
                         created_at: if imp_group.created_at > 0 { imp_group.created_at } else { now },
                     });
                     id
@@ -733,6 +1093,8 @@ impl Engine {
                     url: Some(raw_item.url.clone()),
                     play_url: raw_item.play_url.clone(),
                     kind: Some(raw_item.kind.clone()),
+                    priority_factor: Some(raw_item.priority_factor),
+                    exclude_from_radio: Some(raw_item.exclude_from_radio),
                 };
                 let id = self.new_id("it");
                 let Ok(item) = parse::normalize_item_input(&input, id, now) else {
@@ -749,6 +1111,9 @@ impl Engine {
             if let Some(idx) = existing_idx {
                 if self.state.playlists[idx].group_id.is_none() && imported_group.is_some() {
                     self.state.playlists[idx].group_id = imported_group.clone();
+                }
+                if (self.state.playlists[idx].priority_factor - 1.0).abs() < 1e-9 {
+                    self.state.playlists[idx].priority_factor = normalized_priority(imp_pl.priority_factor);
                 }
                 if !pending.is_empty() {
                     let added_here = pending.len();
@@ -777,6 +1142,8 @@ impl Engine {
                     source: imp_pl.source,
                     source_url,
                     group_id: imported_group,
+                    priority_factor: normalized_priority(imp_pl.priority_factor),
+                    exclude_from_radio: imp_pl.exclude_from_radio,
                     created_at: if imp_pl.created_at > 0 { imp_pl.created_at } else { now },
                     updated_at: now,
                     items: pending,
@@ -827,6 +1194,7 @@ impl Engine {
             self.state.queue.current = None;
             self.state.queue.is_playing = false;
         }
+        self.normalize_sidebar_order();
         self.sync_queue();
         Ok(json_state(&self.state))
     }
@@ -1221,6 +1589,8 @@ impl Engine {
                         source: Some(parsed.source.clone()),
                         source_url: parsed.source_url.clone(),
                         group_id: None,
+                        priority_factor: 1.0,
+                        exclude_from_radio: false,
                         created_at: now,
                         updated_at: now,
                         items: Vec::new(),
@@ -1321,9 +1691,15 @@ impl Engine {
             return Err("Playlist not found".into());
         };
         let all_ids: Vec<String> = pl.items.iter().map(|i| i.id.clone()).collect();
+        let weights: HashMap<String, f64> = pl
+            .items
+            .iter()
+            .map(|i| (i.id.clone(), normalized_priority(i.priority_factor)))
+            .collect();
         self.state.queue.next_up = None;
         self.state.queue.extra.clear();
         self.state.queue.current_extra = None;
+        self.state.queue.radio = false;
         let shuffle_on = self.state.queue.shuffle;
 
         self.state.active_playlist_id = Some(playlist_id.clone());
@@ -1345,7 +1721,9 @@ impl Engine {
         if shuffle_on {
             let first = start.unwrap_or_else(|| all_ids[0].clone());
             let mut rest: Vec<String> = all_ids.into_iter().filter(|x| x != &first).collect();
-            shuffle(&mut self.rng, &mut rest);
+            weighted_shuffle(&mut self.rng, &mut rest, |id| {
+                weights.get(id).copied().unwrap_or(1.0)
+            });
             let mut order = Vec::with_capacity(rest.len() + 1);
             order.push(first);
             order.extend(rest);
@@ -1381,10 +1759,18 @@ impl Engine {
         if ids.is_empty() {
             return Err("Playlist is empty".into());
         }
-        shuffle(&mut self.rng, &mut ids);
+        let weights: HashMap<String, f64> = pl
+            .items
+            .iter()
+            .map(|i| (i.id.clone(), normalized_priority(i.priority_factor)))
+            .collect();
+        weighted_shuffle(&mut self.rng, &mut ids, |id| {
+            weights.get(id).copied().unwrap_or(1.0)
+        });
         self.state.queue.next_up = None;
         self.state.queue.extra.clear();
         self.state.queue.current_extra = None;
+        self.state.queue.radio = false;
         self.state.queue.shuffle = true;
         self.state.queue.playlist_id = Some(playlist_id.clone());
         self.state.queue.item_ids = ids;
@@ -1394,6 +1780,18 @@ impl Engine {
         self.state.settings.last_playlist_id = Some(playlist_id);
         self.remember_current();
         Ok(json_state(&self.state))
+    }
+
+    fn queue_entry_weight(&self, entry: &QueueEntry) -> f64 {
+        if let Some(item) = &entry.item {
+            return normalized_priority(item.priority_factor);
+        }
+        if let Some(pl) = self.state.playlists.iter().find(|p| p.id == entry.playlist_id) {
+            if let Some(item) = pl.items.iter().find(|i| i.id == entry.item_id) {
+                return normalized_priority(pl.priority_factor) * normalized_priority(item.priority_factor);
+            }
+        }
+        1.0
     }
 
     pub fn toggle_shuffle(&mut self) -> Value {
@@ -1418,7 +1816,19 @@ impl Engine {
                     .filter(|e| *e != &first)
                     .cloned()
                     .collect();
-                shuffle(&mut self.rng, &mut rest);
+                let weights: HashMap<(String, String), f64> = self
+                    .state
+                    .queue
+                    .extra
+                    .iter()
+                    .map(|e| ((e.playlist_id.clone(), e.item_id.clone()), self.queue_entry_weight(e)))
+                    .collect();
+                weighted_shuffle(&mut self.rng, &mut rest, |e| {
+                    weights
+                        .get(&(e.playlist_id.clone(), e.item_id.clone()))
+                        .copied()
+                        .unwrap_or(1.0)
+                });
                 let mut entries = Vec::with_capacity(rest.len() + 1);
                 entries.push(first);
                 entries.extend(rest);
@@ -1439,6 +1849,11 @@ impl Engine {
             return json_state(&self.state);
         };
         let pl_ids: Vec<String> = pl.items.iter().map(|i| i.id.clone()).collect();
+        let weights: HashMap<String, f64> = pl
+            .items
+            .iter()
+            .map(|i| (i.id.clone(), normalized_priority(i.priority_factor)))
+            .collect();
         if pl_ids.is_empty() {
             self.state.queue.item_ids.clear();
             self.state.queue.current = None;
@@ -1453,7 +1868,9 @@ impl Engine {
                 .filter(|c| pl_ids.contains(c))
                 .unwrap_or_else(|| pl_ids[0].clone());
             let mut rest: Vec<String> = pl_ids.into_iter().filter(|x| x != &first).collect();
-            shuffle(&mut self.rng, &mut rest);
+            weighted_shuffle(&mut self.rng, &mut rest, |id| {
+                weights.get(id).copied().unwrap_or(1.0)
+            });
             let mut ids = Vec::with_capacity(rest.len() + 1);
             ids.push(first);
             ids.extend(rest);
@@ -1750,6 +2167,7 @@ impl Engine {
                 playlist_id: playlist_id.clone(),
                 item_id: iid.clone(),
                 item: None,
+                recommended: false,
             }]
         } else {
             if pl.items.is_empty() {
@@ -1761,6 +2179,7 @@ impl Engine {
                     playlist_id: playlist_id.clone(),
                     item_id: i.id.clone(),
                     item: None,
+                    recommended: false,
                 })
                 .collect()
         };
@@ -1809,6 +2228,7 @@ impl Engine {
                 playlist_id: String::new(),
                 item_id: id,
                 item: Some(item),
+                recommended: false,
             });
         }
         if entries.is_empty() {
@@ -1826,6 +2246,7 @@ impl Engine {
         self.state.queue.current_extra = Some(start);
         self.state.queue.next_up = None;
         self.state.queue.is_playing = true;
+        self.state.queue.radio = false;
         self.remember_current();
         Ok(json_state(&self.state))
     }
@@ -1838,6 +2259,26 @@ impl Engine {
         self.state.queue.current_extra = None;
         self.state.queue.is_playing = false;
         self.state.queue.next_up = None;
+        self.state.queue.radio = false;
+        json_state(&self.state)
+    }
+
+    /// Remove recommended entries that are not the current track.
+    pub fn queue_remove_recommended(&mut self) -> Value {
+        if self.state.queue.extra.iter().any(|e| e.recommended) {
+            let current_old = self.state.queue.current_extra;
+            let mut old_to_new: HashMap<usize, usize> = HashMap::new();
+            let mut kept: Vec<QueueEntry> = Vec::new();
+            for (old_idx, entry) in std::mem::take(&mut self.state.queue.extra).into_iter().enumerate() {
+                if entry.recommended && Some(old_idx) != current_old {
+                    continue;
+                }
+                old_to_new.insert(old_idx, kept.len());
+                kept.push(entry);
+            }
+            self.state.queue.extra = kept;
+            self.state.queue.current_extra = current_old.and_then(|old| old_to_new.get(&old).copied());
+        }
         json_state(&self.state)
     }
 
@@ -1897,6 +2338,18 @@ impl Engine {
         if let Some(v) = data.get("queueWidth").and_then(Value::as_f64).filter(|v| v.is_finite()) {
             self.state.settings.queue_width = v.clamp(200.0, 520.0).round();
         }
+        if let Some(v) = data.get("sidebarHidden").and_then(Value::as_bool) {
+            self.state.settings.sidebar_hidden = v;
+        }
+        if let Some(v) = data.get("queueHidden").and_then(Value::as_bool) {
+            self.state.settings.queue_hidden = v;
+        }
+        json_state(&self.state)
+    }
+
+    pub fn set_recommend_autoplay(&mut self, data: &Value) -> Value {
+        let enabled = data.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+        self.state.settings.recommend_autoplay = enabled;
         json_state(&self.state)
     }
 
@@ -2065,6 +2518,440 @@ impl Engine {
     // -----------------------------------------------------------------------
     // Search
     // -----------------------------------------------------------------------
+
+    // -----------------------------------------------------------------------
+    // Recommendations & My radio
+    // -----------------------------------------------------------------------
+
+    /// Append recommendation tracks to the queue. Entries with a playlistId and
+    /// itemId reference an existing library track; all other entries become
+    /// standalone queue tracks (for example external search results).
+    pub fn queue_append_items(&mut self, data: &Value) -> Result<Value, String> {
+        let raw_items = data
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if raw_items.is_empty() {
+            return Err("No tracks to append".into());
+        }
+        let now = timestamp(data);
+        let recommended = data.get("recommended").and_then(Value::as_bool).unwrap_or(false);
+        let mut added = 0usize;
+        let mut entries: Vec<QueueEntry> = Vec::new();
+        for (i, raw) in raw_items.iter().enumerate() {
+            let pid = raw.get("playlistId").and_then(Value::as_str).unwrap_or("");
+            let iid = raw.get("itemId").and_then(Value::as_str).unwrap_or("");
+            if !pid.is_empty() && !iid.is_empty() {
+                if let Some(pl) = self.state.playlist(pid) {
+                    if pl.items.iter().any(|it| it.id == iid) {
+                        entries.push(QueueEntry {
+                            playlist_id: pid.to_string(),
+                            item_id: iid.to_string(),
+                            item: None,
+                            recommended,
+                        });
+                        added += 1;
+                        continue;
+                    }
+                }
+            }
+            let Ok(input) = serde_json::from_value::<ItemInput>(raw.clone()) else {
+                continue;
+            };
+            let id = self.new_id("it");
+            let Ok(item) = parse::normalize_item_input(&input, id.clone(), now + i as u64) else {
+                continue;
+            };
+            entries.push(QueueEntry {
+                playlist_id: String::new(),
+                item_id: id,
+                item: Some(item),
+                recommended,
+            });
+            added += 1;
+        }
+        if entries.is_empty() {
+            return Err("No playable tracks to append".into());
+        }
+        let empty_before = self.state.queue.current.is_none()
+            && self.state.queue.current_extra.is_none()
+            && self.state.queue.extra.is_empty()
+            && self.state.queue.item_ids.is_empty();
+        self.state.queue.extra.extend(entries);
+        if empty_before {
+            self.state.queue.current_extra = Some(0);
+            self.state.queue.is_playing = true;
+            self.remember_current();
+        }
+        let mut out = json_state(&self.state);
+        out["added"] = json!(added);
+        Ok(out)
+    }
+
+    /// Start "My radio": a weighted mix of library songs, songs played often
+    /// and room for endless recommendations. The queue keeps playing because
+    /// the player appends new recommendations before the end is reached.
+    pub fn radio_start(&mut self, data: &Value) -> Result<Value, String> {
+        let now = timestamp(data);
+        let limit = data
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(15)
+            .clamp(1, 100) as usize;
+        let excluded_radio = self.radio_excluded_keys();
+        let mut play_counts: HashMap<String, u64> = HashMap::new();
+        let mut history_items: HashMap<String, PlayRecord> = HashMap::new();
+        for rec in &self.state.history {
+            let key = record_key(rec);
+            if excluded_radio.contains(&key) {
+                continue;
+            }
+            *play_counts.entry(key.clone()).or_insert(0) += 1;
+            history_items.insert(key, rec.clone());
+        }
+        #[derive(Clone)]
+        struct Candidate {
+            entry: QueueEntry,
+            weight: f64,
+        }
+        let mut candidates: Vec<Candidate> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for pl in &self.state.playlists {
+            let group_excluded = pl
+                .group_id
+                .as_ref()
+                .map(|gid| {
+                    self.state
+                        .playlist_groups
+                        .iter()
+                        .any(|g| &g.id == gid && g.exclude_from_radio)
+                })
+                .unwrap_or(false);
+            if pl.exclude_from_radio || group_excluded {
+                continue;
+            }
+            for item in &pl.items {
+                let key = item_key(item);
+                if item.exclude_from_radio || excluded_radio.contains(&key) || !seen.insert(key.clone()) {
+                    continue;
+                }
+                let plays = play_counts.get(&key).copied().unwrap_or(0);
+                let weight = (1.0 + plays as f64 * 1.8) * normalized_priority(item.priority_factor);
+                candidates.push(Candidate {
+                    entry: QueueEntry {
+                        playlist_id: pl.id.clone(),
+                        item_id: item.id.clone(),
+                        item: None,
+                        recommended: false,
+                    },
+                    weight,
+                });
+            }
+        }
+        // Tracks that were heard often but are no longer in a playlist still
+        // belong in the radio.
+        let mut history_list: Vec<(String, PlayRecord, u64)> = history_items
+            .iter()
+            .map(|(key, rec)| (key.clone(), rec.clone(), play_counts.get(key).copied().unwrap_or(0)))
+            .collect();
+        history_list.sort_by(|a, b| b.2.cmp(&a.2));
+        for (key, rec, plays) in history_list {
+            if excluded_radio.contains(&key) || !seen.insert(key) {
+                continue;
+            }
+            let input = ItemInput {
+                title: Some(rec.title.clone()),
+                artist: Some(rec.artist.clone()),
+                album: rec.album.clone(),
+                duration: rec.duration,
+                thumbnail: rec.thumbnail.clone(),
+                source: Some(rec.source.clone()),
+                source_id: Some(rec.source_id.clone()),
+                url: Some(rec.url.clone()),
+                play_url: None,
+                kind: Some(rec.kind.clone()),
+                priority_factor: Some(1.0),
+                exclude_from_radio: None,
+            };
+            let id = self.new_id("it");
+            let Ok(item) = parse::normalize_item_input(&input, id.clone(), now) else {
+                continue;
+            };
+            candidates.push(Candidate {
+                entry: QueueEntry {
+                    playlist_id: String::new(),
+                    item_id: id,
+                    item: Some(item),
+                    recommended: false,
+                },
+                weight: 1.0 + plays as f64 * 1.8,
+            });
+        }
+        if candidates.is_empty() {
+            return Err("Add songs to your playlists or play some music first.".into());
+        }
+        weighted_shuffle(&mut self.rng, &mut candidates, |c| c.weight);
+        candidates.truncate(limit);
+        let count = candidates.len();
+        let entries: Vec<QueueEntry> = candidates.into_iter().map(|c| c.entry).collect();
+        self.state.queue.playlist_id = None;
+        self.state.queue.item_ids.clear();
+        self.state.queue.current = None;
+        self.state.queue.extra = entries;
+        self.state.queue.current_extra = Some(0);
+        self.state.queue.next_up = None;
+        self.state.queue.is_playing = true;
+        self.state.queue.radio = true;
+        self.remember_current();
+        let mut out = json_state(&self.state);
+        out["count"] = json!(count);
+        Ok(out)
+    }
+
+    /// Recommend tracks from the library and listening history based on a
+    /// playlist or on the radio seed. External recommendations are added by the
+    /// player; this keeps offline recommendations useful too.
+    pub fn recommend(&mut self, data: &Value) -> Value {
+        let limit = data
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(10)
+            .clamp(1, 60) as usize;
+        let radio = data.get("radio").and_then(Value::as_bool).unwrap_or(false);
+        let playlist_id = str_field(data, "playlistId").map(str::to_string);
+        let mut exclude: HashSet<String> = HashSet::new();
+        if let Some(arr) = data.get("exclude").and_then(Value::as_array) {
+            for raw in arr {
+                if let Some(key) = raw.as_str() {
+                    exclude.insert(key.to_string());
+                } else if raw.is_object() {
+                    exclude.insert(norm_key(
+                        raw.get("source").and_then(Value::as_str).unwrap_or(""),
+                        raw.get("sourceId").and_then(Value::as_str).unwrap_or(""),
+                        raw.get("url").and_then(Value::as_str).unwrap_or(""),
+                        raw.get("title").and_then(Value::as_str).unwrap_or(""),
+                        raw.get("artist").and_then(Value::as_str).unwrap_or(""),
+                    ));
+                }
+            }
+        }
+        let excluded_radio = if radio {
+            self.radio_excluded_keys()
+        } else {
+            HashSet::new()
+        };
+        let mut play_counts: HashMap<String, u64> = HashMap::new();
+        let mut history_items: HashMap<String, PlayRecord> = HashMap::new();
+        for rec in &self.state.history {
+            let key = record_key(rec);
+            if radio && excluded_radio.contains(&key) {
+                continue;
+            }
+            *play_counts.entry(key.clone()).or_insert(0) += 1;
+            history_items.insert(key, rec.clone());
+        }
+
+        let mut seed_artists: HashMap<String, f64> = HashMap::new();
+        let mut seed_tokens: HashSet<String> = HashSet::new();
+        let mut seed_sources: HashSet<String> = HashSet::new();
+        let mut seed_keys: HashSet<String> = HashSet::new();
+        let mut add_seed = |title: &str, artist: &str, album: &str, source: &str, weight: f64| {
+            let artist_l = artist.trim().to_lowercase();
+            if !artist_l.is_empty() {
+                *seed_artists.entry(artist_l).or_insert(0.0) += weight;
+            }
+            for token in title_tokens(title, album) {
+                seed_tokens.insert(token);
+            }
+            let source_l = source.trim().to_lowercase();
+            if !source_l.is_empty() {
+                seed_sources.insert(source_l);
+            }
+        };
+        let playlist_scope = !radio && playlist_id.is_some();
+        if let Some(pl) = playlist_id.as_deref().and_then(|id| self.state.playlist(id)) {
+            for item in &pl.items {
+                if radio && (item.exclude_from_radio || excluded_radio.contains(&item_key(item))) {
+                    continue;
+                }
+                seed_keys.insert(item_key(item));
+                add_seed(&item.title, &item.artist, item.album.as_deref().unwrap_or(""), &item.source, 1.0);
+            }
+        } else {
+            let mut hist: Vec<(&String, &PlayRecord, u64)> = history_items
+                .iter()
+                .map(|(key, rec)| (key, rec, play_counts.get(key).copied().unwrap_or(0)))
+                .collect();
+            hist.sort_by(|a, b| b.2.cmp(&a.2));
+            hist.truncate(20);
+            for (_, rec, plays) in &hist {
+                add_seed(&rec.title, &rec.artist, rec.album.as_deref().unwrap_or(""), &rec.source, 0.5 + (*plays as f64).sqrt());
+            }
+            if hist.is_empty() {
+                let excluded_groups: HashSet<String> = self
+                    .state
+                    .playlist_groups
+                    .iter()
+                    .filter(|g| g.exclude_from_radio)
+                    .map(|g| g.id.clone())
+                    .collect();
+                for pl in &self.state.playlists {
+                    let group_excluded = pl
+                        .group_id
+                        .as_ref()
+                        .map(|g| excluded_groups.contains(g))
+                        .unwrap_or(false);
+                    if radio && (pl.exclude_from_radio || group_excluded) {
+                        continue;
+                    }
+                    for item in &pl.items {
+                        if radio && item.exclude_from_radio {
+                            continue;
+                        }
+                        if seed_keys.insert(item_key(item)) {
+                            add_seed(&item.title, &item.artist, item.album.as_deref().unwrap_or(""), &item.source, 0.5);
+                        }
+                    }
+                }
+            }
+        }
+
+        struct Candidate {
+            value: Value,
+            score: f64,
+        }
+        let mut candidates: Vec<Candidate> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let excluded_groups: HashSet<String> = self
+            .state
+            .playlist_groups
+            .iter()
+            .filter(|g| g.exclude_from_radio)
+            .map(|g| g.id.clone())
+            .collect();
+        for pl in &self.state.playlists {
+            let group_excluded = pl
+                .group_id
+                .as_ref()
+                .map(|g| excluded_groups.contains(g))
+                .unwrap_or(false);
+            if radio && (pl.exclude_from_radio || group_excluded) {
+                continue;
+            }
+            for item in &pl.items {
+                let key = item_key(item);
+                if radio && (item.exclude_from_radio || excluded_radio.contains(&key)) {
+                    continue;
+                }
+                if !seen.insert(key.clone()) {
+                    continue;
+                }
+                if exclude.contains(&key) || (!radio && seed_keys.contains(&key)) {
+                    continue;
+                }
+                let artist_l = item.artist.trim().to_lowercase();
+                let artist_match = !artist_l.is_empty() && seed_artists.contains_key(&artist_l);
+                let shared_tokens = title_tokens(&item.title, item.album.as_deref().unwrap_or(""))
+                    .iter()
+                    .filter(|t| seed_tokens.contains(t.as_str()))
+                    .count();
+                if playlist_scope && !artist_match && shared_tokens == 0 {
+                    continue;
+                }
+                let mut score = score_candidate(
+                    &item.title,
+                    &item.artist,
+                    item.album.as_deref().unwrap_or(""),
+                    &item.source,
+                    &key,
+                    normalized_priority(item.priority_factor),
+                    &play_counts,
+                    &seed_artists,
+                    &seed_tokens,
+                    &seed_sources,
+                    radio,
+                );
+                let jitter = if radio { 0.4 } else { 0.2 };
+                score += ((self.rng.next_u64() % 1000) as f64 / 1000.0) * jitter;
+                candidates.push(Candidate {
+                    value: json!({
+                        "playlistId": pl.id,
+                        "itemId": item.id,
+                        "title": item.title,
+                        "artist": item.artist,
+                        "album": item.album,
+                        "duration": item.duration,
+                        "thumbnail": item.thumbnail,
+                        "source": item.source,
+                        "sourceId": item.source_id,
+                        "url": item.url,
+                        "playUrl": item.play_url,
+                        "kind": item.kind,
+                        "priorityFactor": item.priority_factor,
+                    }),
+                    score,
+                });
+            }
+        }
+        // History-only tracks that are not in any playlist can still be
+        // recommended, especially for "My radio".
+        for (key, rec) in &history_items {
+            if seen.contains(key) || exclude.contains(key) || (!radio && seed_keys.contains(key)) {
+                continue;
+            }
+            if radio && excluded_radio.contains(key) {
+                continue;
+            }
+            let artist_l = rec.artist.trim().to_lowercase();
+            let artist_match = !artist_l.is_empty() && seed_artists.contains_key(&artist_l);
+            let shared_tokens = title_tokens(&rec.title, rec.album.as_deref().unwrap_or(""))
+                .iter()
+                .filter(|t| seed_tokens.contains(t.as_str()))
+                .count();
+            if playlist_scope && !artist_match && shared_tokens == 0 {
+                continue;
+            }
+            seen.insert(key.clone());
+            let mut score = score_candidate(
+                &rec.title,
+                &rec.artist,
+                rec.album.as_deref().unwrap_or(""),
+                &rec.source,
+                key,
+                1.0,
+                &play_counts,
+                &seed_artists,
+                &seed_tokens,
+                &seed_sources,
+                radio,
+            );
+            score += 0.15;
+            let input = ItemInput {
+                title: Some(rec.title.clone()),
+                artist: Some(rec.artist.clone()),
+                album: rec.album.clone(),
+                duration: rec.duration,
+                thumbnail: rec.thumbnail.clone(),
+                source: Some(rec.source.clone()),
+                source_id: Some(rec.source_id.clone()),
+                url: Some(rec.url.clone()),
+                play_url: None,
+                kind: Some(rec.kind.clone()),
+                priority_factor: Some(1.0),
+                exclude_from_radio: None,
+            };
+            let mut value = serde_json::to_value(&input).unwrap_or(Value::Null);
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("playlistId".into(), json!(""));
+                obj.insert("itemId".into(), json!(""));
+            }
+            candidates.push(Candidate { value, score });
+        }
+        candidates.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        let items: Vec<Value> = candidates.into_iter().take(limit).map(|c| c.value).collect();
+        json!({ "items": items })
+    }
 
     pub fn search(&self, data: &Value) -> Value {
         let query = str_field(data, "query").unwrap_or("").trim().to_lowercase();

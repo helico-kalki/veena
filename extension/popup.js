@@ -4,7 +4,7 @@ const $ = (id) => document.getElementById(id);
 
 let state = null;
 let tab = null;
-let page = { items: [], pagePlaylist: null, unavailable: false, error: null };
+let page = { items: [], pagePlaylist: null, unavailable: false, veenaPage: false, error: null };
 let mode = 'track';
 let feedback = null; // { playlistId, kind: 'ok'|'err', text }
 let feedbackTimer = null;
@@ -156,11 +156,29 @@ function setThumb(imgEl, fallbackEl, url, fallbackIcon) {
   }
 }
 
+function isVeenaPageUrl(url) {
+  if (!url) return false;
+  try {
+    const u = new URL(url);
+    return u.protocol === 'chrome-extension:' && u.hostname === chrome.runtime.id && /(?:^|\/)(?:player|recap)\.html$/i.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
 function renderPageCard() {
   const body = $('page-card-body');
   const empty = $('page-empty');
   const item = page.items?.[0];
   const playlist = page.pagePlaylist;
+
+  if (page.veenaPage) {
+    $('page-card').hidden = true;
+    $('page-status').hidden = true;
+    $('add-card').hidden = true;
+    return;
+  }
+  $('page-card').hidden = false;
 
   if (!item && !playlist) {
     body.hidden = true;
@@ -262,7 +280,8 @@ function renderRows() {
       else if (fb) action = `${icon(fb.kind === 'err' ? 'x' : 'check')} ${esc(fb.text)}`;
       else if (present) action = `${icon('check')} Added`;
       else action = `${icon('plus')} ${mode === 'playlist' ? 'Add all' : 'Add'}`;
-      return `<button type="button" class="${classes.join(' ')}" data-id="${esc(pl.id)}" role="listitem">
+      const rowTitle = present ? 'Click to remove from this playlist' : mode === 'playlist' ? 'Add all tracks to this playlist' : 'Add to this playlist';
+      return `<button type="button" class="${classes.join(' ')}" data-id="${esc(pl.id)}" role="listitem" title="${esc(rowTitle)}">
         <span class="pl-cover" style="${coverStyle(i)}">${cover}</span>
         <span class="pl-text"><span class="pl-name">${esc(pl.name)}</span><span class="pl-count">${statusText}</span></span>
         <span class="pl-action">${action}</span>
@@ -361,10 +380,23 @@ async function handleRowClick(playlistId) {
           : `All tracks are already in “${name}”`
       );
     } else {
-      const res = await addTrackTo(playlistId);
-      const name = playlistName(playlistId);
-      setFeedback({ ...feedbackForAdd(res, playlistId), until: Date.now() + 3800 });
-      showToast(res.added > 0 ? `Added to “${name}”` : `Already in “${name}”`);
+      const item = page.items?.[0];
+      const target = state?.playlists?.find((p) => p.id === playlistId);
+      const matches = item && target ? (target.items || []).filter((it) => itemMatches(it, item)) : [];
+      if (matches.length) {
+        for (const m of matches) {
+          const res = await coreCall('items:remove', { playlistId, itemId: m.id });
+          if (res?.state) state = res.state;
+        }
+        const name = playlistName(playlistId);
+        setFeedback({ playlistId, kind: 'ok', text: matches.length > 1 ? `Removed ${matches.length}` : 'Removed', until: Date.now() + 3800 });
+        showToast(`Removed from “${name}”`);
+      } else {
+        const res = await addTrackTo(playlistId);
+        const name = playlistName(playlistId);
+        setFeedback({ ...feedbackForAdd(res, playlistId), until: Date.now() + 3800 });
+        showToast(res.added > 0 ? `Added to “${name}”` : `Already in “${name}”`);
+      }
     }
   } catch (err) {
     setFeedback({ playlistId, kind: 'err', text: 'Failed', until: Date.now() + 3800 });
@@ -529,28 +561,32 @@ async function main() {
   try {
     const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
     tab = activeTab || null;
+    const veenaPage = isVeenaPageUrl(tab?.url);
     const [snap, pageMedia] = await Promise.all([
       coreCall('snapshot'),
-      tab
-        ? send({ type: 'tab:collect', tabId: tab.id }).catch(() => ({
-            ok: false,
-            items: [],
-            pagePlaylist: null,
-            unavailable: true,
-          }))
-        : Promise.resolve({ ok: false, items: [], pagePlaylist: null, unavailable: true }),
+      veenaPage
+        ? Promise.resolve({ ok: false, items: [], pagePlaylist: null, unavailable: false })
+        : tab
+          ? send({ type: 'tab:collect', tabId: tab.id }).catch(() => ({
+              ok: false,
+              items: [],
+              pagePlaylist: null,
+              unavailable: true,
+            }))
+          : Promise.resolve({ ok: false, items: [], pagePlaylist: null, unavailable: true }),
     ]);
     state = snap.state;
     page = {
       items: Array.isArray(pageMedia?.items) ? pageMedia.items.filter(Boolean) : [],
       pagePlaylist: pageMedia?.pagePlaylist || null,
       unavailable: Boolean(pageMedia?.unavailable),
+      veenaPage,
       error: pageMedia?.error || null,
     };
     chooseDefaultMode();
     renderAll();
   } catch (err) {
-    page = { items: [], pagePlaylist: null, unavailable: false, error: String(err) };
+    page = { items: [], pagePlaylist: null, unavailable: false, veenaPage: false, error: String(err) };
     renderAll();
     showToast(err?.message || 'Veena could not load.', 'error');
   }

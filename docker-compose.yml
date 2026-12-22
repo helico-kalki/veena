@@ -1,0 +1,17 @@
+services:
+  veena:
+    build: .
+    container_name: veena
+    restart: unless-stopped
+    ports:
+      - "${VEENA_BIND:-127.0.0.1}:${VEENA_PORT:-8787}:8787"
+    environment:
+      VEENA_HOST: 0.0.0.0
+      VEENA_PORT: 8787
+      VEENA_DATA_DIR: /data
+    volumes:
+      - veena-data:/data
+
+volumes:
+  veena-data:
+    name: veena-data

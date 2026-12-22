@@ -25,10 +25,8 @@ async function sortPlaylist(page, by) {
 }
 
 async function pickSource(page, value) {
-  await page.click('#btn-source');
-  await waitFor(() => page.evaluate(() => !document.getElementById('source-menu').hidden), { label: 'source menu open' });
-  await page.click(`#source-menu [data-source="${value}"]`);
-  await waitFor(() => page.evaluate((v) => document.getElementById('source-btn-label')?.textContent === ({ youtube: 'YouTube Music', all: 'All sources', spotify: 'Spotify', soundcloud: 'SoundCloud', deezer: 'Deezer', ard: 'ARD Mediathek', zdf: 'ZDF Mediathek' })[v] && document.getElementById('source-menu').hidden, value), { label: `source menu picked ${value}` });
+  await page.click(`#search-dialog-filters [data-search-source="${value}"]`);
+  await waitFor(() => page.evaluate((v) => document.querySelector(`#search-dialog-filters [data-search-source="${v}"]`)?.getAttribute('aria-pressed') === 'true', value), { label: `search source picked ${value}` });
 }
 
 const actionStatus = (page) => page.evaluate(async () => ({
@@ -637,130 +635,76 @@ try {
     const activeId = before.activePlaylistId;
     const beforeCount = before.playlists.find((p) => p.id === activeId)?.items.length ?? 0;
     assert.ok(activeId, 'an active playlist exists before searching');
+    const beforeTitle = await player.evaluate(() => document.getElementById('library-title').textContent);
 
+    await player.click('#btn-open-search');
+    await waitFor(() => player.evaluate(() => document.getElementById('search-dialog').open), { label: 'search dialog open' });
     await player.click('#global-search-input');
     await player.type('#global-search-input', 'rick astley');
-    await player.keyboard.press('Enter');
     await waitFor(
-      () => player.evaluate(() => document.getElementById('library-title')?.textContent === 'Search results'),
-      { label: 'search results view' }
-    );
-    await waitFor(
-      () => player.evaluate(() => document.querySelectorAll('.result-row[data-result-source="youtube"]').length > 0),
-      { label: 'YouTube Music results', timeout: 60000 }
+      () => player.evaluate(() => document.querySelectorAll('#search-dialog-results .sd-row[data-sd-source="youtube"]').length > 0),
+      { label: 'YouTube Music dialog results', timeout: 60000 }
     );
     const initial = await player.evaluate(() => {
-      const list = document.getElementById('track-list');
-      const more = document.getElementById('btn-search-more');
-      const close = document.getElementById('btn-external-close');
-      const lib = document.querySelector('.library').getBoundingClientRect();
-      const closeRect = close.getBoundingClientRect();
-      const srcMenu = document.getElementById('source-menu');
-      const srcWrap = document.getElementById('source-wrap');
-      const srcBtn = document.getElementById('btn-source');
+      const dlg = document.getElementById('search-dialog');
+      const rect = dlg.getBoundingClientRect();
+      const more = document.getElementById('btn-search-dialog-more');
       return {
-        filter: document.getElementById('source-btn-label').textContent,
-        filterSelected: srcMenu.querySelector('[aria-checked="true"]')?.dataset.source,
-        sourceWrapVisible: !srcWrap.hidden,
-        sourceMenuTag: srcMenu.tagName,
-        sourceMenuIsSortPanel: srcMenu.classList.contains('sort-menu'),
-        hasNativeSourceSelect: document.querySelectorAll('#external-filter').length,
-        sourceBtnText: srcBtn.textContent.replace(/\s+/g, ' ').trim(),
-        sources: [...new Set([...document.querySelectorAll('.result-row')].map((r) => r.dataset.resultSource))],
-        count: document.querySelectorAll('.result-row').length,
-        moreHidden: !more,
-        moreAtEnd: Boolean(more && more.parentElement.classList.contains('search-more-wrap') && list.lastElementChild === more.parentElement),
-        moreAfterRows: Boolean(more && document.querySelectorAll('.result-row').length && (more.compareDocumentPosition(document.querySelector('.result-row')) & Node.DOCUMENT_POSITION_PRECEDING)),
-        eyebrowHidden: document.getElementById('library-eyebrow').hidden,
-        playAllHidden: document.getElementById('btn-play-all').hidden,
-        shuffleHidden: document.getElementById('btn-shuffle-play').hidden,
-        closeVisible: !close.hidden,
-        closeIsXOnly: close.textContent.trim() === '' && Boolean(close.querySelector('svg')),
-        closeTopRight: Math.abs(lib.right - closeRect.right) <= 32 && closeRect.top - lib.top <= 32,
-        actionsText: [...document.querySelectorAll('.library-actions button')]
-          .filter((el) => !el.hidden && !el.closest('[hidden]') && el.offsetParent !== null)
-          .map((el) => el.textContent.replace(/\s+/g, ' ').trim())
-          .join(' | '),
+        open: dlg.open,
+        width: rect.width,
+        filters: [...document.querySelectorAll('#search-dialog-filters [data-search-source]')].map((b) => b.dataset.searchSource),
+        filterPressed: document.querySelector('#search-dialog-filters [data-search-source][aria-pressed="true"]')?.dataset.searchSource,
+        sources: [...new Set([...document.querySelectorAll('#search-dialog-results .sd-row[data-sd-source]')].map((r) => r.dataset.sdSource))],
+        count: document.querySelectorAll('#search-dialog-results .sd-row[data-sd-source="youtube"]').length,
+        moreInDialog: Boolean(more && more.closest('#search-dialog')),
+        moreHidden: !more || more.hidden,
+        oldFull: ['btn-search-dialog-all', 'source-wrap', 'btn-source', 'source-menu', 'btn-external-close'].filter((id) => document.getElementById(id)),
+        libraryTitle: document.getElementById('library-title')?.textContent,
       };
     });
-    assert.equal(initial.filter, 'YouTube Music');
-    assert.equal(initial.filterSelected, 'youtube');
-    assert.equal(initial.sourceWrapVisible, true, 'custom source picker visible in search');
-    assert.equal(initial.sourceMenuTag, 'DIV');
-    assert.equal(initial.sourceMenuIsSortPanel, true, 'source menu uses the sort menu panel style');
-    assert.equal(initial.hasNativeSourceSelect, 0, 'source picker is not a native select');
-    assert.equal(initial.sourceBtnText, 'YouTube Music', 'source button keeps its label');
+    assert.equal(initial.open, true, 'search dialog stays open');
+    assert.ok(initial.width >= 800, `search dialog is bigger (${initial.width})`);
+    assert.deepEqual(initial.filters, ['youtube', 'all', 'library', 'spotify', 'soundcloud', 'deezer', 'ard', 'zdf']);
+    assert.equal(initial.filterPressed, 'youtube');
     assert.deepEqual(initial.sources, ['youtube']);
-    await player.click('#btn-source');
-    const sourceMenuUi = await waitFor(
-      () => player.evaluate(() => {
-        const menu = document.getElementById('source-menu');
-        if (menu.hidden) return null;
-        const style = getComputedStyle(menu);
-        const btn = document.getElementById('btn-source').getBoundingClientRect();
-        const rect = menu.getBoundingClientRect();
-        return {
-          options: menu.querySelectorAll('[data-source]').length,
-          customLook: style.borderRadius !== '0px' && style.backgroundImage !== 'none',
-          rightAligned: Math.abs(btn.right - rect.right) <= 6,
-          checked: menu.querySelector('[aria-checked="true"]')?.dataset.source,
-        };
-      }),
-      { label: 'source menu open' }
-    );
-    assert.equal(sourceMenuUi.options, 7);
-    assert.equal(sourceMenuUi.customLook, true, 'source menu has custom sort-like styling');
-    assert.equal(sourceMenuUi.rightAligned, true, 'source menu aligns right like the sort menu');
-    assert.equal(sourceMenuUi.checked, 'youtube');
-    await player.keyboard.press('Escape');
-    await waitFor(() => player.evaluate(() => document.getElementById('source-menu').hidden), { label: 'source menu closed' });
-    assert.ok(initial.count > 0);
+    assert.equal(initial.moreInDialog, true, 'More results button is in the dialog');
     assert.equal(initial.moreHidden, false, 'More results button should show for YouTube Music');
-    assert.equal(initial.moreAtEnd, true, 'More results button is at the end of the search results');
-    assert.equal(initial.moreAfterRows, true, 'More results button comes after the result rows');
-    assert.equal(initial.eyebrowHidden, true, 'search results must not show the Playlist label');
-    assert.equal(initial.playAllHidden, true, 'search results must not show Play all');
-    assert.equal(initial.shuffleHidden, true, 'search results must not show Shuffle play');
-    assert.equal(initial.closeVisible, true);
-    assert.equal(initial.closeIsXOnly, true, 'search close is an X icon button');
-    assert.equal(initial.closeTopRight, true, 'search close X is in the top right');
-    assert.equal(/Play all|Shuffle|Close search|More results/i.test(initial.actionsText), false, `unexpected search header actions: ${initial.actionsText}`);
+    assert.equal(initial.oldFull.length, 0, 'full results page controls are removed');
+    assert.equal(initial.libraryTitle, beforeTitle, 'dialog search does not replace the playlist view');
+    assert.ok(initial.count > 0);
     const ytCount = initial.count;
-
-    // More results appends more YouTube Music tracks without touching playlists.
-    await player.click('#btn-search-more');
+    await player.click('#btn-search-dialog-more');
     await waitFor(
-      () => player.evaluate((expected) => document.querySelectorAll('.result-row[data-result-source="youtube"]').length > expected, ytCount),
-      { label: 'more YouTube Music results', timeout: 30000 }
+      () => player.evaluate((expected) => document.querySelectorAll('#search-dialog-results .sd-row[data-sd-source="youtube"]').length > expected, ytCount),
+      { label: 'more YouTube Music results in dialog', timeout: 30000 }
     );
     const afterMore = await stateOf(player);
     assert.equal(afterMore.playlists.find((p) => p.id === activeId).items.length, beforeCount, 'search must not add to playlist');
-    await player.evaluate(() => document.querySelector('.library').scrollIntoView({ block: 'start' }));
-    await sleep(150);
     await player.screenshot({ path: 'tests/out-e2e-search.png' });
 
     // All sources: only the supported providers are present and working.
     await pickSource(player, 'all');
     await waitFor(
       () => player.evaluate(() => {
-        const sources = new Set([...document.querySelectorAll('.result-row')].map((r) => r.dataset.resultSource));
-        const errors = [...document.querySelectorAll('.result-error')].map((e) => e.textContent);
+        const sources = new Set([...document.querySelectorAll('#search-dialog-results .sd-row[data-sd-source]')].map((r) => r.dataset.sdSource));
+        const errors = [...document.querySelectorAll('#search-dialog-results .result-error')];
         return sources.has('youtube') && sources.has('spotify') && sources.has('soundcloud') && sources.has('deezer') && errors.length === 0;
       }),
       { label: 'all source groups without removed providers', timeout: 60000 }
     );
     const allUi = await player.evaluate(() => ({
-      groups: [...document.querySelectorAll('.result-group-head')].map((e) => e.textContent.replace(/\s+/g, ' ').trim()),
-      counts: Object.fromEntries(['spotify', 'youtube', 'soundcloud', 'deezer'].map((s) => [s, document.querySelectorAll(`.result-row[data-result-source="${s}"]`).length])),
-      errors: [...document.querySelectorAll('.result-error')].map((e) => e.textContent),
-      filters: [...document.querySelectorAll('#source-menu [data-source]')].map((o) => o.dataset.source),
-      allText: document.getElementById('track-list').textContent,
+      groups: [...document.querySelectorAll('#search-dialog-results .sd-group-head')].map((e) => e.textContent.replace(/\s+/g, ' ').trim()),
+      counts: Object.fromEntries(['spotify', 'youtube', 'soundcloud', 'deezer'].map((s) => [s, document.querySelectorAll(`#search-dialog-results .sd-row[data-sd-source="${s}"]`).length])),
+      errors: [...document.querySelectorAll('#search-dialog-results .result-error')].map((e) => e.textContent),
+      filters: [...document.querySelectorAll('#search-dialog-filters [data-search-source]')].map((b) => b.dataset.searchSource),
+      allText: document.getElementById('search-dialog-results').textContent,
     }));
-    assert.deepEqual(allUi.filters, ['youtube', 'all', 'spotify', 'soundcloud', 'deezer', 'ard', 'zdf']);
+    assert.deepEqual(allUi.filters, ['youtube', 'all', 'library', 'spotify', 'soundcloud', 'deezer', 'ard', 'zdf']);
     for (const gone of ['amazon', 'tidal', 'qobuz']) {
       assert.equal(allUi.filters.includes(gone), false, `${gone} filter must be removed`);
       assert.equal(allUi.allText.toLowerCase().includes(gone), false, `${gone} results must be removed`);
     }
+    assert.equal(allUi.filters.includes('library'), true, 'In library filter must exist');
     for (const s of ['spotify', 'youtube', 'soundcloud', 'deezer']) {
       assert.ok(allUi.counts[s] > 0, `expected ${s} results: ${JSON.stringify(allUi.counts)}`);
       assert.ok(allUi.groups.some((g) => g.toLowerCase().includes(s)), `missing group for ${s}: ${allUi.groups.join(' | ')}`);
@@ -781,14 +725,14 @@ try {
     await pickSource(player, 'spotify');
     await waitFor(
       () => player.evaluate(() => {
-        const rows = [...document.querySelectorAll('.result-row')];
-        return rows.length > 0 && rows.every((r) => r.dataset.resultSource === 'spotify');
+        const rows = [...document.querySelectorAll('#search-dialog-results .sd-row[data-sd-source]')];
+        return rows.length > 0 && rows.every((r) => r.dataset.sdSource === 'spotify');
       }),
       { label: 'Spotify-only results' }
     );
     // Right-click a search result: Play now, Add to playlist, Export song, Open on Spotify.
     await player.evaluate(() => {
-      const row = document.querySelector('.result-row[data-result-source="spotify"] .row-main');
+      const row = document.querySelector('#search-dialog-results .sd-row[data-sd-source="spotify"] .sd-main');
       const r = row.getBoundingClientRect();
       row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 8, button: 2 }));
     });
@@ -806,7 +750,7 @@ try {
     await player.keyboard.press('Escape');
     await waitFor(() => player.evaluate(() => document.getElementById('context-menu').hidden), { label: 'search context menu closed' });
     await player.evaluate(() => {
-      const row = document.querySelector('.result-row[data-result-source="spotify"] .row-main');
+      const row = document.querySelector('#search-dialog-results .sd-row[data-sd-source="spotify"] .sd-main');
       const r = row.getBoundingClientRect();
       row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 8, button: 2 }));
     });
@@ -819,7 +763,7 @@ try {
     await waitFor(() => player.evaluate(() => !document.getElementById('playlist-picker-dialog').open), { label: 'search result picker closed' });
     assert.equal((await stateOf(player)).playlists.find((p) => p.id === activeId).items.length, beforeCount, 'right-click Add to playlist must wait for a picker choice');
 
-    await player.click('.result-row[data-result-source="spotify"] [data-action="add-result"]');
+    await player.click('#search-dialog-results .sd-row[data-sd-source="spotify"] [data-action="sd-add"]');
     await waitFor(
       async () => {
         const st = await stateOf(player);
@@ -838,8 +782,8 @@ try {
     assert.match(toastText, /Added/i);
 
     // Clicking a result plays it in an independent queue (no playlist needed or changed).
-    const clickedTitle = await player.evaluate(() => document.querySelector('.result-row[data-result-source="spotify"] .row-title').textContent);
-    await player.click('.result-row[data-result-source="spotify"] .row-main');
+    const clickedTitle = await player.evaluate(() => document.querySelector('#search-dialog-results .sd-row[data-sd-source="spotify"] .sd-title').textContent);
+    await player.click('#search-dialog-results .sd-row[data-sd-source="spotify"] .sd-main');
     await waitFor(
       async () => {
         const st = await stateOf(player);
@@ -850,21 +794,15 @@ try {
       },
       { label: 'independent search queue playing', timeout: 20000 }
     );
+    await waitFor(() => player.evaluate(() => !document.getElementById('search-dialog').open), { label: 'search dialog closed after play' });
     const indep = await stateOf(player);
     assert.equal(indep.playlists.find((p) => p.id === activeId).items.length, beforeCount + 1, 'independent play must not add to playlist');
     assert.equal(indep.queue.extra[indep.queue.currentExtra].item.title, clickedTitle);
     const queueRows = await player.evaluate(() => document.querySelectorAll('.q-row').length);
     assert.ok(queueRows > 0, 'independent queue appears in the queue panel');
-
-    await player.click('#btn-external-close');
     await waitFor(
-      () => player.evaluate(
-        (expected) =>
-          document.getElementById('library-title')?.textContent !== 'Search results' &&
-          document.querySelectorAll('.track-row').length === expected,
-        beforeCount + 1
-      ),
-      { label: 'search closed and playlist shown again' }
+      () => player.evaluate((expected) => document.querySelectorAll('.track-row').length === expected, beforeCount + 1),
+      { label: 'playlist shown again after dialog closes' }
     );
 
     // Restore Flickermood playing for the next popup mini-player step.
@@ -1294,10 +1232,41 @@ try {
         const t = document.getElementById('veena-action-root')?.shadowRoot?.querySelector('.bp-toast');
         return t && t.classList.contains('show') ? { text: t.textContent, error: t.classList.contains('error') } : null;
       }),
-      { label: 'SoundCloud track toast', timeout: 15000 }
+      { label: 'SoundCloud track remove toast', timeout: 15000 }
     );
     assert.equal(toast.error, false, toast.text);
-    assert.match(toast.text, /^(Added to|Already in) “.+?”$/);
+    assert.match(toast.text, /^Removed from “.+?”$/);
+    await waitFor(async () => {
+      const st = await stateOf(player);
+      const stream = st.playlists.find((p) => p.name === 'Streaming Test');
+      return stream && !stream.items.some((i) => i.title === 'Flickermood' && i.sourceId === '293');
+    }, { label: 'SoundCloud track removed from Streaming Test', timeout: 10000 });
+    await waitFor(
+      () => scTrackPage.evaluate(() => {
+        const btn = document.getElementById('veena-action-root')?.shadowRoot?.querySelector('.bp-btn');
+        return btn && btn.textContent === 'Add track to Veena' && !btn.classList.contains('added');
+      }),
+      { label: 'SoundCloud track button back to add state', timeout: 10000 });
+    const streamId = (await stateOf(player)).playlists.find((p) => p.name === 'Streaming Test')?.id;
+    assert.ok(streamId, 'Streaming Test playlist exists');
+    await player.evaluate(async (id) => {
+      await chrome.runtime.sendMessage({ type: 'core:call', op: 'settings:setTarget', data: { playlistId: id } });
+    }, streamId);
+    await scTrackPage.evaluate(() => document.getElementById('veena-action-root').shadowRoot.querySelector('.bp-btn').click());
+    const addToast = await waitFor(
+      () => scTrackPage.evaluate(() => {
+        const t = document.getElementById('veena-action-root')?.shadowRoot?.querySelector('.bp-toast');
+        return t && t.classList.contains('show') ? { text: t.textContent, error: t.classList.contains('error') } : null;
+      }),
+      { label: 'SoundCloud track add toast', timeout: 15000 }
+    );
+    assert.equal(addToast.error, false, addToast.text);
+    assert.match(addToast.text, /^(Added to|Already in) “.+?”$/);
+    await waitFor(async () => {
+      const st = await stateOf(player);
+      const stream = st.playlists.find((p) => p.name === 'Streaming Test');
+      return stream && stream.items.some((i) => i.title === 'Flickermood' && i.sourceId === '293');
+    }, { label: 'SoundCloud track re-added to Streaming Test', timeout: 10000 });
     await waitFor(
       () => scTrackPage.evaluate(() => {
         const btn = document.getElementById('veena-action-root')?.shadowRoot?.querySelector('.bp-btn');
@@ -1688,7 +1657,7 @@ try {
       }),
       { label: 'track context menu' }
     );
-    assert.deepEqual(trackMenu, ['Play', 'Play next', 'Add to queue', 'Add to playlist', 'Make available offline', 'Export song', 'Remove from playlist']);
+    assert.deepEqual(trackMenu, ['Play', 'Play next', 'Add to queue', 'Add to playlist', 'Exclude from My radio', 'Priority factor…', 'Make available offline', 'Export song', 'Remove from playlist']);
     await player.evaluate(() => {
       [...document.querySelectorAll('#context-menu .ctx-item')].find((b) => b.textContent.trim() === 'Play next').click();
     });
@@ -1723,7 +1692,7 @@ try {
       }),
       { label: 'playlist context menu' }
     );
-    assert.deepEqual(plMenu, ['Play playlist', 'Play next', 'Add to queue', 'Add to playlist', 'Move to group', 'Export playlist', 'Change picture', 'Rename', 'Delete']);
+    assert.deepEqual(plMenu, ['Play playlist', 'Play next', 'Add to queue', 'Add to playlist', 'Move to group', 'Exclude playlist from My radio', 'Priority factor…', 'Export playlist', 'Change picture', 'Rename', 'Delete']);
     await player.evaluate(() => {
       [...document.querySelectorAll('#context-menu .ctx-item')].find((b) => b.textContent.trim() === 'Play next').click();
     });
@@ -1751,7 +1720,7 @@ try {
       }),
       { label: 'queue context menu' }
     );
-    assert.deepEqual(qMenu, ['Play now', 'Play next', 'Add to queue', 'Add to playlist']);
+    assert.deepEqual(qMenu, ['Play now', 'Play next', 'Add to queue', 'Add to playlist', 'Exclude from My radio']);
     await player.keyboard.press('Escape');
     await waitFor(() => player.evaluate(() => document.getElementById('context-menu').hidden), { label: 'context menu closed with Escape' });
 
@@ -1901,7 +1870,7 @@ try {
     }, fa.id);
     await waitFor(() => player.evaluate(() => !document.getElementById('context-menu').hidden), { label: 'playlist context menu open' });
     const sideMenu = await player.evaluate(() => [...document.querySelectorAll('#context-menu .ctx-item')].map((b) => b.textContent.trim()));
-    assert.deepEqual(sideMenu, ['Play playlist', 'Play next', 'Add to queue', 'Add to playlist', 'Move to group', 'Export playlist', 'Change picture', 'Rename', 'Delete']);
+    assert.deepEqual(sideMenu, ['Play playlist', 'Play next', 'Add to queue', 'Add to playlist', 'Move to group', 'Exclude playlist from My radio', 'Priority factor…', 'Export playlist', 'Change picture', 'Rename', 'Delete']);
     await player.evaluate(() => {
       [...document.querySelectorAll('#context-menu .ctx-item')].find((b) => b.textContent.trim() === 'Add to queue').click();
     });
@@ -1917,7 +1886,7 @@ try {
       const menu = document.getElementById('context-menu');
       return !menu.hidden ? [...menu.querySelectorAll('.ctx-item')].map((b) => b.textContent.trim()) : null;
     });
-    assert.deepEqual(queueMenu, ['Play now', 'Play next', 'Add to queue', 'Add to playlist']);
+    assert.deepEqual(queueMenu, ['Play now', 'Play next', 'Add to queue', 'Add to playlist', 'Exclude from My radio']);
     await player.keyboard.press('Escape');
     await waitFor(() => player.evaluate(() => document.getElementById('context-menu').hidden), { label: 'queue context menu closed' });
 
@@ -2294,7 +2263,7 @@ try {
     }, groupId);
     await waitFor(() => player.evaluate(() => !document.getElementById('context-menu').hidden), { label: 'group menu open' });
     const groupMenu = await player.evaluate(() => [...document.querySelectorAll('#context-menu .ctx-item')].map((b) => b.textContent.trim()));
-    assert.deepEqual(groupMenu, ['Rename group', 'Delete group']);
+    assert.deepEqual(groupMenu, ['Play group', 'Shuffle group', 'Exclude group from My radio', 'Rename group', 'Delete group']);
     await player.evaluate(() => {
       [...document.querySelectorAll('#context-menu .ctx-item')].find((b) => b.textContent.trim() === 'Rename group').click();
     });

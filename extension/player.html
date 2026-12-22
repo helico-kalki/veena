@@ -5,22 +5,32 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Veena — Player</title>
   <link rel="stylesheet" href="player.css">
+  <link rel="stylesheet" href="player-bar.css">
 </head>
 <body>
   <div class="app">
-    <aside class="sidebar">
+    <aside class="sidebar" aria-label="Search, radio and playlists sidebar">
       <div class="side-brand">
         <span class="logo" id="brand-logo"></span>
         <div class="side-brand-text">
           <span class="brand-name">Veena</span>
         </div>
+        <button class="iconbtn tiny panel-hide-btn" id="btn-hide-sidebar" type="button" title="Hide sidebar" aria-label="Hide sidebar"></button>
       </div>
 
-      <form class="side-search" id="global-search-form" role="search">
-        <span class="side-search-icon" id="global-search-icon"></span>
-        <input id="global-search-input" type="search" placeholder="Search music…" autocomplete="off" spellcheck="false" aria-label="Search music across sources" title="Search music across sources">
-        <button class="side-search-btn" id="btn-global-search" type="submit" title="Search" aria-label="Search"></button>
-      </form>
+      <div class="side-quick-actions">
+        <button class="side-quick-btn" id="btn-open-search" type="button" title="Search track (Ctrl+K)" aria-label="Search track">
+          <span class="side-quick-icon" id="global-search-icon"></span><span>Search</span>
+        </button>
+        <button class="side-quick-btn radio" id="btn-your-radio" type="button" title="Play songs from your playlists, songs you hear often, and recommendations" aria-label="My radio">
+          <span class="side-quick-icon" id="radio-btn-icon"></span><span>My radio</span>
+        </button>
+      </div>
+
+      <button class="side-auto-toggle" id="btn-recommend-autoplay" type="button" role="switch" aria-checked="true" title="Autoplay recommendations after a playlist ends">
+        <span class="side-auto-track" aria-hidden="true"><span class="side-auto-knob"></span></span>
+        <span class="side-auto-text">Autoplay recommendations</span>
+      </button>
 
       <div class="side-head">
         <span class="side-label">Playlists</span>
@@ -36,7 +46,6 @@
           <span class="recap-cta-art" id="recap-cta-icon"></span>
           <span class="recap-cta-text">
             <span class="recap-cta-title">Veena Recap</span>
-            <span class="recap-cta-sub">Your listening recap</span>
           </span>
         </button>
         <div class="side-stat" id="side-stat"></div>
@@ -50,7 +59,7 @@
     </aside>
 
     <main class="main" id="main">
-      <section class="hero" id="hero">
+      <section class="hero" id="hero" hidden>
         <div class="hero-bg" id="hero-bg"></div>
         <div class="hero-inner">
           <div class="art-wrap">
@@ -114,13 +123,12 @@
             <div class="library-meta" id="library-meta"></div>
           </div>
           <div class="library-actions">
-            <button class="btn primary" id="btn-play-all" type="button">Play all</button>
-            <button class="btn glass" id="btn-shuffle-play" type="button">Shuffle</button>
-            <button class="btn ghost small" id="btn-undo-sort" type="button" hidden>Undo sort</button>
-            <button class="btn ghost small" id="btn-playlist-picture" type="button" hidden title="Change playlist picture">Picture</button>
+            <button class="btn primary icon-only" id="btn-play-all" type="button" title="Play all" aria-label="Play all">Play all</button>
+            <button class="btn glass icon-only" id="btn-shuffle-play" type="button" title="Shuffle play" aria-label="Shuffle play">Shuffle</button>
+            <button class="btn ghost small icon-only" id="btn-playlist-picture" type="button" hidden title="Edit picture" aria-label="Edit picture">Picture</button>
             <div class="sort-wrap" id="sort-wrap">
               <button class="sort-btn" id="btn-sort" type="button" title="Sort playlist" aria-label="Sort playlist" aria-haspopup="menu" aria-expanded="false">
-                <span id="sort-btn-icon"></span><span>Sort</span><span id="sort-caret-icon"></span>
+                <span id="sort-btn-icon"></span><span id="sort-caret-icon"></span>
               </button>
               <div class="sort-menu" id="sort-menu" role="menu" hidden>
                 <div class="sort-menu-head"><span id="sort-menu-icon"></span><span>Sort playlist</span></div>
@@ -130,23 +138,8 @@
                 <button class="sort-option" type="button" role="menuitem" data-sort="added"><span class="sort-opt-text">Recently added</span><span class="sort-opt-sub">Newest first</span></button>
               </div>
             </div>
-            <div class="sort-wrap source-wrap" id="source-wrap" hidden>
-              <button class="sort-btn" id="btn-source" type="button" title="Search source" aria-label="Search source" aria-haspopup="menu" aria-expanded="false">
-                <span id="source-btn-icon"></span><span id="source-btn-label">YouTube Music</span><span id="source-caret-icon"></span>
-              </button>
-              <div class="sort-menu source-menu" id="source-menu" role="menu" hidden>
-                <div class="sort-menu-head"><span id="source-menu-icon"></span><span>Search source</span></div>
-                <button class="sort-option" type="button" role="menuitemradio" aria-checked="true" data-source="youtube"><span class="sort-opt-text">YouTube Music</span><span class="sort-opt-sub">Default</span></button>
-                <button class="sort-option" type="button" role="menuitemradio" aria-checked="false" data-source="all"><span class="sort-opt-text">All sources</span><span class="sort-opt-sub">Every provider</span></button>
-                <button class="sort-option" type="button" role="menuitemradio" aria-checked="false" data-source="spotify"><span class="sort-opt-text">Spotify</span><span class="sort-opt-sub">Tracks</span></button>
-                <button class="sort-option" type="button" role="menuitemradio" aria-checked="false" data-source="soundcloud"><span class="sort-opt-text">SoundCloud</span><span class="sort-opt-sub">Tracks</span></button>
-                <button class="sort-option" type="button" role="menuitemradio" aria-checked="false" data-source="deezer"><span class="sort-opt-text">Deezer</span><span class="sort-opt-sub">Tracks</span></button>
-                <button class="sort-option" type="button" role="menuitemradio" aria-checked="false" data-source="ard"><span class="sort-opt-text">ARD Mediathek</span><span class="sort-opt-sub">Videos</span></button>
-                <button class="sort-option" type="button" role="menuitemradio" aria-checked="false" data-source="zdf"><span class="sort-opt-text">ZDF Mediathek</span><span class="sort-opt-sub">Videos</span></button>
-              </div>
-            </div>
+            <button class="btn ghost small icon-only" id="btn-undo-sort" type="button" hidden title="Undo sort" aria-label="Undo sort">Undo sort</button>
           </div>
-          <button class="iconbtn library-close" id="btn-external-close" type="button" hidden title="Close search" aria-label="Close search"></button>
         </div>
 
         <div class="library-tools">
@@ -162,20 +155,22 @@
       </section>
     </main>
 
-    <aside class="queue-panel">
+    <aside class="queue-panel" aria-label="Playback sidebar">
       <div class="queue-head">
         <div>
           <span class="eyebrow">Playback</span>
           <h2 class="queue-title">Up next</h2>
         </div>
-        <span class="queue-count" id="queue-count"></span>
+        <div class="queue-head-tools">
+          <span class="queue-count" id="queue-count"></span>
+          <button class="iconbtn tiny panel-hide-btn" id="btn-hide-queue" type="button" title="Hide playback sidebar" aria-label="Hide playback sidebar"></button>
+        </div>
       </div>
       <div class="queue-next" id="queue-next" hidden></div>
       <div class="queue-list" id="queue-list"></div>
       <div class="queue-empty" id="queue-empty" hidden>
         <div class="queue-empty-icon" id="queue-empty-icon"></div>
         <div class="queue-empty-title">Queue is empty</div>
-        <div class="queue-empty-text">Play a track or a playlist and it will show up here.</div>
       </div>
       <div class="queue-foot">
         <button class="btn ghost small" id="btn-clear-queue" type="button">Clear queue</button>
@@ -183,6 +178,9 @@
       <div class="resize-handle" id="resize-queue" role="separator" aria-orientation="vertical" aria-label="Resize playback panel" title="Drag to resize playback panel"></div>
     </aside>
   </div>
+
+  <button class="panel-restore panel-restore-left" id="btn-show-sidebar" type="button" title="Show sidebar" aria-label="Show sidebar" hidden></button>
+  <button class="panel-restore panel-restore-right" id="btn-show-queue" type="button" title="Show playback sidebar" aria-label="Show playback sidebar" hidden></button>
 
   <div class="media-host" id="media-host" aria-hidden="true">
     <video id="direct-media" playsinline preload="auto"></video>
@@ -223,6 +221,33 @@
     </div>
   </dialog>
 
+  <dialog id="search-dialog" class="dialog search-dialog">
+    <form id="global-search-form" class="search-dialog-form" role="search">
+      <div class="search-dialog-box">
+        <span class="search-dialog-icon" id="search-dialog-icon"></span>
+        <input id="global-search-input" type="search" placeholder="Search track..." autocomplete="off" spellcheck="false" aria-label="Search track">
+        <button class="iconbtn search-dialog-close" id="btn-search-dialog-close" type="button" title="Close search" aria-label="Close search"></button>
+      </div>
+    </form>
+    <div class="search-dialog-tools">
+      <div class="search-dialog-filters" id="search-dialog-filters" role="group" aria-label="Search source or library">
+        <button class="search-filter-btn" type="button" data-search-source="youtube" aria-pressed="true">YouTube Music</button>
+        <button class="search-filter-btn" type="button" data-search-source="all" aria-pressed="false">All sources</button>
+        <button class="search-filter-btn" type="button" data-search-source="library" aria-pressed="false">In library</button>
+        <button class="search-filter-btn" type="button" data-search-source="spotify" aria-pressed="false">Spotify</button>
+        <button class="search-filter-btn" type="button" data-search-source="soundcloud" aria-pressed="false">SoundCloud</button>
+        <button class="search-filter-btn" type="button" data-search-source="deezer" aria-pressed="false">Deezer</button>
+        <button class="search-filter-btn" type="button" data-search-source="ard" aria-pressed="false">ARD Mediathek</button>
+        <button class="search-filter-btn" type="button" data-search-source="zdf" aria-pressed="false">ZDF Mediathek</button>
+      </div>
+      <div class="search-dialog-status" id="search-dialog-status">Type to search tracks across sources.</div>
+    </div>
+    <div class="search-dialog-results" id="search-dialog-results"></div>
+    <div class="search-dialog-foot">
+      <button class="btn glass small" id="btn-search-dialog-more" type="button" hidden>More results</button>
+    </div>
+  </dialog>
+
   <dialog id="picture-dialog" class="dialog picture-dialog">
     <h3 id="picture-title">Playlist picture</h3>
     <p id="picture-text">Choose an image file or paste an image link.</p>
@@ -246,5 +271,6 @@
   <div id="context-menu" class="context-menu" role="menu" hidden></div>
   <div id="player-toast" class="player-toast" hidden role="status"></div>
   <script type="module" src="player.js"></script>
+  <script type="module" src="player-bar.js"></script>
 </body>
 </html>

@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <application
+        android:allowBackup="true"
+        android:icon="@drawable/ic_veena_logo"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme"
+        android:usesCleartextTraffic="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".widget.SelectedPlaylistWidgetConfigActivity"
+            android:exported="true"
+            android:label="@string/widget_selected_playlist">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".widget.SelectedTrackWidgetConfigActivity"
+            android:exported="true"
+            android:label="@string/widget_selected_track">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
+        <receiver
+            android:name=".widget.LastTrackWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_last_track">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_last_track_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.LastPlaylistWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_last_playlist">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_last_playlist_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.LastGroupWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_last_group">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_last_group_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.SelectedPlaylistWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_selected_playlist">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_selected_playlist_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.SelectedTrackWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_selected_track">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_selected_track_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.RadioWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_radio">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_radio_info" />
+        </receiver>
+    </application>
+</manifest>

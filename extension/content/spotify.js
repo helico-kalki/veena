@@ -281,10 +281,13 @@
     return res;
   }
 
-  async function resolveTargetPlaylist() {
-    const snap = await sendBg({ type: 'core:call', op: 'snapshot', data: {} });
-    if (!snap || snap.error) throw new Error(snap?.error || 'Veena core is not ready.');
-    const st = snap.state;
+  async function resolveTargetPlaylist(existingState = null) {
+    let st = existingState;
+    if (!st) {
+      const snap = await sendBg({ type: 'core:call', op: 'snapshot', data: {} });
+      if (!snap || snap.error) throw new Error(snap?.error || 'Veena core is not ready.');
+      st = snap.state;
+    }
     const targetId = st.settings?.lastTargetPlaylistId || st.activePlaylistId || st.playlists?.[0]?.id || null;
     if (!targetId) {
       const created = await callCore('playlist:create', { name: 'Favorites', activate: false });
@@ -294,11 +297,23 @@
     return { id: targetId, name: pl?.name || 'playlist' };
   }
 
-  async function addCurrentTrack() {
+  async function toggleCurrentTrack() {
     const res = await getMedia();
     const item = res.items && res.items[0];
     if (!item) throw new Error('No track found on this page.');
-    const target = await resolveTargetPlaylist();
+    const snap = await sendBg({ type: 'core:call', op: 'snapshot', data: {} });
+    if (!snap || snap.error) throw new Error(snap?.error || 'Veena core is not ready.');
+    if (B.itemAdded(snap.state, item)) {
+      const removed = await B.removeItemEverywhere(item, snap.state);
+      if (!removed.removed) throw new Error('This track is no longer in your library.');
+      showToast(
+        removed.names.length === 1
+          ? `Removed from “${removed.names[0]}”`
+          : `Removed from ${removed.removed} playlist${removed.removed === 1 ? '' : 's'}`
+      );
+      return;
+    }
+    const target = await resolveTargetPlaylist(snap.state);
     const added = await callCore('items:add', { playlistId: target.id, items: [item] });
     showToast(added.added > 0 ? `Added to “${target.name}”` : `Already in “${target.name}”`);
   }
@@ -336,7 +351,7 @@
       ev.stopPropagation();
       if (btn.disabled) return;
       btn.disabled = true;
-      span.textContent = 'Adding…';
+      span.textContent = added ? 'Removing…' : 'Adding…';
       try {
         await handler();
       } catch (err) {
@@ -364,7 +379,7 @@
     const item = media?.items?.[0] || null;
     if (info.kind === 'track') {
       const added = Boolean(item && B.itemAdded(libraryState, item));
-      actions.appendChild(makeButton(added ? 'Already added to Veena' : 'Add track to Veena', addCurrentTrack, added));
+      actions.appendChild(makeButton(added ? 'Already added to Veena' : 'Add track to Veena', toggleCurrentTrack, added));
     } else if (info.kind === 'playlist') {
       const playlistInfo = media?.pagePlaylist ? { source: 'spotify', url: location.href } : null;
       const added = Boolean(playlistInfo && B.playlistAdded(libraryState, playlistInfo));

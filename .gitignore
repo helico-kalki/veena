@@ -2,3 +2,11 @@ node_modules/
 rust/core/target/
 tests/out-*.png
 *.log
+data/
+apps/desktop/node_modules/
+apps/desktop/dist/
+apps/android/.gradle/
+apps/android/build/
+apps/android/app/build/
+apps/android/local.properties
+.tools/

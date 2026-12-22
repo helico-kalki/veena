@@ -38,6 +38,49 @@
       if (!state || !item) return false;
       return (state.playlists || []).some((pl) => (pl.items || []).some((it) => B.itemMatches(it, item)));
     },
+    itemLocations(state, item) {
+      const out = [];
+      if (!state || !item) return out;
+      for (const pl of state.playlists || []) {
+        for (const it of pl.items || []) {
+          if (B.itemMatches(it, item)) out.push({ playlistId: pl.id, itemId: it.id, playlistName: pl.name });
+        }
+      }
+      return out;
+    },
+    sendBackground(msg) {
+      return new Promise((resolve, reject) => {
+        try {
+          chrome.runtime.sendMessage(msg, (res) => {
+            const err = chrome.runtime.lastError;
+            if (err) reject(new Error(err.message));
+            else resolve(res);
+          });
+        } catch (err) {
+          reject(err);
+        }
+      });
+    },
+    async removeItemEverywhere(item, existingState = null) {
+      let st = existingState;
+      if (!st) {
+        const snap = await B.sendBackground({ type: 'core:call', op: 'snapshot', data: {} });
+        if (!snap || snap.error) throw new Error(snap?.error || 'Veena core is not ready.');
+        st = snap.state;
+      }
+      const locations = B.itemLocations(st, item);
+      const names = [];
+      for (const loc of locations) {
+        const res = await B.sendBackground({
+          type: 'core:call',
+          op: 'items:remove',
+          data: { playlistId: loc.playlistId, itemId: loc.itemId },
+        });
+        if (res && res.error) throw new Error(res.error);
+        names.push(loc.playlistName);
+      }
+      return { removed: locations.length, names: [...new Set(names)] };
+    },
     librarySig(state) {
       const pls = state?.playlists || [];
       let sig = `${pls.length}:`;

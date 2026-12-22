@@ -731,6 +731,16 @@ pub fn normalize_item_input(input: &ItemInput, id: String, now: u64) -> Result<I
         }
     });
     let duration = input.duration.filter(|d| d.is_finite() && *d > 0.0);
+    let priority_factor = input
+        .priority_factor
+        .map(|v| {
+            if v.is_finite() && v > 0.0 {
+                ((v.clamp(0.1, 10.0)) * 100.0).round() / 100.0
+            } else {
+                1.0
+            }
+        })
+        .unwrap_or(1.0);
 
     Ok(Item {
         id,
@@ -750,6 +760,8 @@ pub fn normalize_item_input(input: &ItemInput, id: String, now: u64) -> Result<I
         },
         added_at: now,
         offline: false,
+        priority_factor,
+        exclude_from_radio: input.exclude_from_radio.unwrap_or(false),
     })
 }
 
