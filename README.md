@@ -1,5 +1,7 @@
 # Veena
 
+*fully vibecoded, also this README*
+
 Veena comes in four forms that share the same player, playlists and Rust/WASM core:
 
 - **Browser extension** for Brave (and Chrome) that builds on Brave Playlist. It adds media from YouTube Music, SoundCloud, Spotify and Mediathek pages, and has a toolbar popup.
