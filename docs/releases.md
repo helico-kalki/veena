@@ -1,21 +1,21 @@
 # Release apps with GitHub Actions
 
-The workflow in `.github/workflows/release-apps.yml` builds the three app packages and attaches them to a GitHub Release. It uses GitHub-hosted runners, so you do not need a local Android SDK or Electron environment to make a release.
+The workflow in `.github/workflows/release-apps.yml` builds the three app packages in order and attaches each one to a GitHub Release as soon as it is ready: Linux first, then Windows, then Android. It uses GitHub-hosted runners, so you do not need a local Android SDK or Electron environment to make a release.
 
 ## What the workflow builds
 
 | Job | Runner | Output file |
 | --- | --- | --- |
-| Android APK | `ubuntu-latest` | `Veena-<version>-android.apk` |
-| Windows desktop app | `windows-latest` | `Veena-<version>-windows-x64.zip` and `Veena-<version>-windows-x64-setup.exe` |
 | Linux desktop app | `ubuntu-latest` | `Veena-<version>-linux-x64.tar.gz` |
+| Windows desktop app | `windows-latest` | `Veena-<version>-windows-x64.zip` and `Veena-<version>-windows-x64-setup.exe` |
+| Android APK | `ubuntu-latest` | `Veena-<version>-android.apk` |
 
 The Android job builds `assembleDebug`, so the APK is signed with the Android debug key. It installs on a device with `adb install` or by opening the file, but it is not a Play Store upload build. The desktop jobs run `node apps/desktop/build.mjs` and archive the unpacked folder. Unzip or extract the archive, then run `Veena.exe` on Windows or `veena` on Linux. The Windows job also downloads NSIS 3.11, builds the branded per-user `.exe` installer with `scripts/build-windows-installer.mjs`, and publishes it as `Veena-<version>-windows-x64-setup.exe`. The installer needs no administrator rights, installs to `%LOCALAPPDATA%\Programs\Veena`, creates Start menu and desktop shortcuts, and adds an uninstall entry in Windows Settings.
 
 ## One-time GitHub setup
 
 1. Push this repository to GitHub.
-2. Open **Settings → Actions → General** and make sure Actions are enabled. Under **Workflow permissions**, select **Read and write permissions** so the release job can create a GitHub Release with the built-in `GITHUB_TOKEN`. The workflow also declares `permissions: contents: write`.
+2. Open **Settings → Actions → General** and make sure Actions are enabled. Under **Workflow permissions**, select **Read and write permissions** so the Linux release step can create a GitHub Release with the built-in `GITHUB_TOKEN`. The workflow also declares `permissions: contents: write`.
 3. Check that Actions are allowed to run for tags. No repository secrets are needed for debug APK or desktop packages.
 4. If an organization policy blocks `GITHUB_TOKEN` writes, allow the workflow to create releases in the organization settings, or change the release step to use a personal access token secret.
 
@@ -40,12 +40,13 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-The tag push starts the **Release apps** workflow. When all three build jobs pass, the `release` job creates a GitHub Release named after the tag and uploads:
+The tag push starts the **Release apps** workflow. The jobs run one after another:
 
-- `Veena-v0.1.0-android.apk`
-- `Veena-v0.1.0-windows-x64.zip`
-- `Veena-v0.1.0-windows-x64-setup.exe`
-- `Veena-v0.1.0-linux-x64.tar.gz`
+1. `desktop-linux` builds the Linux app, creates a GitHub Release named after the tag, and adds `Veena-v0.1.0-linux-x64.tar.gz`.
+2. `desktop-windows` builds the Windows app and installer, then adds `Veena-v0.1.0-windows-x64.zip` and `Veena-v0.1.0-windows-x64-setup.exe` to the same release.
+3. `android` builds the APK, then adds `Veena-v0.1.0-android.apk` to the same release.
+
+If a later job fails, the release still contains the files from the jobs that passed. For example, if the Android build fails, the Linux and Windows files stay published.
 
 GitHub generates the release notes from commits since the last release. You can edit the release text after it is created. Tags that do not start with `v` do not start this workflow.
 
@@ -56,7 +57,7 @@ GitHub generates the release notes from commits since the last release. You can 
 3. Choose the branch and enter a release tag, for example `v0.1.0`.
 4. Click **Run workflow**.
 
-If you enter a tag that does not exist yet, the release step creates that tag at the selected commit. If you leave the tag empty, all three builds still run and upload their files as workflow artifacts, but the release job is skipped. Download those files from the workflow run page under **Artifacts**.
+If you enter a tag that does not exist yet, the Linux job creates that tag at the selected commit. If you leave the tag empty, all three builds still run in order and upload their files as workflow artifacts, but the release steps are skipped. Download those files from the workflow run page under **Artifacts**.
 
 ## Test the release without publishing
 
@@ -88,7 +89,8 @@ On a Windows computer, build the Linux desktop folder first, then run the `chmod
 ## Problems and fixes
 
 - **Android SDK license error**: the workflow accepts licenses with `sdkmanager --licenses`. If Google changes the build tools version required by the Android Gradle plugin, update `build-tools;36.0.0` and `platforms;android-36` in the workflow and the SDK line in `docs/apps.md`.
-- **Release job cannot create a release**: check **Settings → Actions → General → Workflow permissions** and repository rules. The workflow needs write access to repository contents.
+- **Release step cannot create a release**: check **Settings → Actions → General → Workflow permissions** and repository rules. The workflow needs write access to repository contents.
+- **Android build fails after Linux and Windows publish**: the release already contains the Linux and Windows files. Fix the Android build, then run the workflow again with the same tag to add the APK to the existing release.
 - **Linux app does not start after manual archiving**: extract it on Linux or run `chmod +x` on `veena`, `chrome-sandbox` and `chrome_crashpad_handler`. The published `.tar.gz` keeps these permissions.
 - **A manual run did not publish a release**: the tag input was empty. Run again with a tag such as `v0.1.0`, or push the tag.
 - **Desktop packaging fails on Windows**: run `npm ci --prefix apps/desktop` first. The workflow does this before packaging.

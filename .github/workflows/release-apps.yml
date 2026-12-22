@@ -15,48 +15,54 @@ permissions:
   contents: write
 
 jobs:
-  android:
-    name: Android APK
+  desktop-linux:
+    name: Linux desktop app
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'dev' }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Java
-        uses: actions/setup-java@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
-          distribution: temurin
-          java-version: '17'
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Install desktop dependencies
+        run: npm ci --prefix apps/desktop
 
-      - name: Install Android SDK packages
+      - name: Package Linux app
+        run: node apps/desktop/build.mjs linux
+
+      - name: Collect Linux archive
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager --install "platforms;android-36" "build-tools;36.0.0"
-
-      - name: Build debug APK
-        run: |
-          chmod +x apps/android/gradlew
-          cd apps/android
-          ./gradlew assembleDebug --no-daemon
-
-      - name: Collect APK
-        run: |
+          chmod +x apps/desktop/dist/Veena-linux-x64/veena apps/desktop/dist/Veena-linux-x64/chrome-sandbox apps/desktop/dist/Veena-linux-x64/chrome_crashpad_handler
           mkdir -p release-assets
-          cp apps/android/app/build/outputs/apk/debug/app-debug.apk "release-assets/Veena-${VERSION}-android.apk"
+          tar -C apps/desktop/dist -czf "release-assets/Veena-${VERSION}-linux-x64.tar.gz" Veena-linux-x64
 
-      - name: Upload APK artifact
+      - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
         with:
-          name: android-apk
+          name: desktop-linux
           path: release-assets/*
           if-no-files-found: error
 
+      - name: Create release with Linux files
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.tag != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          name: Veena ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: release-assets/*
+          fail_on_unmatched_files: true
+
   desktop-windows:
     name: Windows desktop app
+    needs: desktop-linux
     runs-on: windows-latest
     env:
       VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'dev' }}
@@ -109,61 +115,59 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
 
-  desktop-linux:
-    name: Linux desktop app
+      - name: Add Windows files to release
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.tag != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          files: release-assets/*
+          fail_on_unmatched_files: true
+
+  android:
+    name: Android APK
+    needs: desktop-windows
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'dev' }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
+          distribution: temurin
+          java-version: '17'
 
-      - name: Install desktop dependencies
-        run: npm ci --prefix apps/desktop
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Package Linux app
-        run: node apps/desktop/build.mjs linux
-
-      - name: Collect Linux archive
+      - name: Install Android SDK packages
         run: |
-          chmod +x apps/desktop/dist/Veena-linux-x64/veena apps/desktop/dist/Veena-linux-x64/chrome-sandbox apps/desktop/dist/Veena-linux-x64/chrome_crashpad_handler
-          mkdir -p release-assets
-          tar -C apps/desktop/dist -czf "release-assets/Veena-${VERSION}-linux-x64.tar.gz" Veena-linux-x64
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Upload Linux artifact
+      - name: Build debug APK
+        run: |
+          chmod +x apps/android/gradlew
+          cd apps/android
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Collect APK
+        run: |
+          mkdir -p release-assets
+          cp apps/android/app/build/outputs/apk/debug/app-debug.apk "release-assets/Veena-${VERSION}-android.apk"
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-linux
+          name: android-apk
           path: release-assets/*
           if-no-files-found: error
 
-  release:
-    name: Publish GitHub Release
-    needs: [android, desktop-windows, desktop-linux]
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download build artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-          merge-multiple: true
-
-      - name: List release files
-        run: ls -lh release-assets
-
-      - name: Create release
+      - name: Add Android APK to release
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.tag != '' }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
-          name: Veena ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
-          target_commitish: ${{ github.sha }}
-          generate_release_notes: true
           files: release-assets/*
           fail_on_unmatched_files: true

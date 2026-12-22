@@ -61,7 +61,7 @@ tailscale ip -4
 Clone the repository on the Pi:
 
 ```bash
-git clone <your-repository-url> ~/veena
+git clone https://github.com/helico-kalki/veena ~/veena
 cd ~/veena
 ```
 
