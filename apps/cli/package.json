@@ -1,0 +1,16 @@
+{
+  "name": "@veena/cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Command-line app for Veena: playlists, search, playback and queue control.",
+  "type": "module",
+  "bin": {
+    "veena": "./veena.js"
+  },
+  "scripts": {
+    "start": "node veena.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

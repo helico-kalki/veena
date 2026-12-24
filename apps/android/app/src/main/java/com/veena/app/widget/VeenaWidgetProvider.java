@@ -4,6 +4,7 @@ import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Bundle;
 
 /** Base provider shared by the six Veena home-screen widgets. */
 public abstract class VeenaWidgetProvider extends AppWidgetProvider {
@@ -16,6 +17,12 @@ public abstract class VeenaWidgetProvider extends AppWidgetProvider {
     public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
         final PendingResult pending = goAsync();
         WidgetUpdater.updateWidgetsAsync(context, manager, appWidgetIds, kind(), pending::finish);
+    }
+
+    @Override
+    public void onAppWidgetOptionsChanged(Context context, AppWidgetManager manager, int appWidgetId, Bundle newOptions) {
+        final PendingResult pending = goAsync();
+        WidgetUpdater.updateWidgetsAsync(context, manager, new int[] { appWidgetId }, kind(), pending::finish);
     }
 
     @Override

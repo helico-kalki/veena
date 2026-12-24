@@ -250,7 +250,7 @@ public final class WidgetUpdater {
             default: {
                 card.badge = "MY RADIO";
                 card.title = "My radio";
-                card.subtitle = "Playlist songs, favorites and new picks";
+                card.subtitle = "Songs, favorites and new picks";
                 JSONObject pl = firstPlaylistWithThumbnail(state);
                 card.thumbnail = pl == null ? null : firstThumbnail(pl);
                 card.playable = true;
@@ -270,19 +270,34 @@ public final class WidgetUpdater {
         }
     }
 
+    private static boolean isCompact(AppWidgetManager manager, int widgetId) {
+        if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return false;
+        try {
+            android.os.Bundle options = manager.getAppWidgetOptions(widgetId);
+            int width = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0);
+            int height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0);
+            return width > 0 && height > 0 && (width < 100 || height < 100);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     static void updateOne(Context context, AppWidgetManager manager, int widgetId, String kind, JSONObject root) {
         try {
-            int layout = isTall(kind) ? R.layout.widget_tall : R.layout.widget_square;
+            boolean compact = isCompact(manager, widgetId);
+            int layout = compact ? R.layout.widget_compact : (isTall(kind) ? R.layout.widget_tall : R.layout.widget_square);
             RemoteViews views = new RemoteViews(context.getPackageName(), layout);
             Card card = buildCard(context, kind, root);
 
-            views.setTextViewText(R.id.widget_badge, card.badge);
-            views.setTextViewText(R.id.widget_title, card.title);
-            views.setTextViewText(R.id.widget_subtitle, card.subtitle);
+            if (!compact) {
+                views.setTextViewText(R.id.widget_badge, card.badge);
+                views.setTextViewText(R.id.widget_title, card.title);
+                views.setTextViewText(R.id.widget_subtitle, card.subtitle);
+            }
 
             int iconRes = iconForKind(kind);
             views.setImageViewResource(R.id.widget_art, iconRes);
-            int pad = isTall(kind) ? 24 : 14;
+            int pad = compact ? 12 : (isTall(kind) ? 30 : 16);
             views.setViewPadding(R.id.widget_art, dp(context, pad), dp(context, pad), dp(context, pad), dp(context, pad));
             Bitmap bitmap = VeenaApi.fetchBitmap(card.thumbnail);
             if (bitmap != null) {

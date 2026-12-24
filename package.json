@@ -13,7 +13,8 @@
     "app:desktop": "npm --prefix apps/desktop start",
     "app:desktop:build": "npm --prefix apps/desktop run build",
     "app:windows:installer": "node scripts/build-windows-installer.mjs",
-    "app:android:build": "node scripts/build-android.mjs"
+    "app:android:build": "node scripts/build-android.mjs",
+    "cli": "node apps/cli/veena.js"
   },
   "devDependencies": {
     "puppeteer-core": "^24.0.0"

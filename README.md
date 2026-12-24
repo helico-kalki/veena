@@ -2,14 +2,15 @@
 
 *fully vibecoded, also this README*
 
-Veena comes in four forms that share the same player, playlists and Rust/WASM core:
+Veena comes in five forms that share the same player, playlists and Rust/WASM core:
 
 - **Browser extension** for Brave (and Chrome) that builds on Brave Playlist. It adds media from YouTube Music, SoundCloud, Spotify and Mediathek pages, and has a toolbar popup.
 - **Self-hosted website** that runs without Brave or the extension. It serves the same player and Veena Recap from a small Node.js server, keeps the library on the server, and works on every device in a Tailscale network. See [Website (self-hosted)](#website-self-hosted) and the [Raspberry Pi setup tutorial](docs/raspberry-pi.md).
 - **Android app** that connects to your Veena server and adds six home-screen widgets: last track, last playlist, last group, a selected playlist, a selected track, and My radio.
 - **Windows and Linux desktop app** that starts the bundled Veena server and opens the player in its own window.
+- **Veena CLI** that controls a running Veena server from the terminal: playlists, search, playback, queue and volume.
 
-Build and usage steps for the Android and desktop apps are in [docs/apps.md](docs/apps.md). GitHub Actions release setup is in [docs/releases.md](docs/releases.md).
+Build and usage steps for the Android, desktop and CLI apps are in [docs/apps.md](docs/apps.md). GitHub Actions release setup is in [docs/releases.md](docs/releases.md).
 
 Extension features:
 
@@ -39,15 +40,16 @@ Extension features:
 
 Veena stores its own library in `chrome.storage.local` (key `veena_state_v1`). It does not read or change Brave's built-in Playlist data.
 
-## Apps (Android, Windows, Linux)
+## Apps (Android, Windows, Linux, CLI)
 
-The apps reuse the self-hosted website and its Rust/WASM core. The Android app is a native WebView app with six home-screen widgets. The Windows and Linux app is an Electron window around a bundled local Veena server.
+The apps reuse the self-hosted website and its Rust/WASM core. The Android app is a native WebView app with six home-screen widgets. The Windows and Linux app is an Electron window around a bundled local Veena server. The CLI talks to a running Veena server through its HTTP API.
 
 ```bash
 npm run app:android:build       # debug APK in apps/android/app/build/outputs/apk/debug/
 npm run app:desktop             # run the desktop app from source
 npm run app:desktop:build       # package the Windows and Linux desktop apps
 npm run app:windows:installer   # build branded Veena-Setup-<version>.exe (needs NSIS)
+npm run cli -- --help           # run the Veena CLI from the repo
 ```
 
 See [docs/apps.md](docs/apps.md) for server setup, widget sizes, installation and build details, and [docs/releases.md](docs/releases.md) for the GitHub Actions release workflow.
@@ -141,8 +143,12 @@ server/
   search.mjs            External search providers (YouTube Music, Spotify, SoundCloud, Deezer, ARD/ZDF)
 docs/
   raspberry-pi.md       Tutorial: website on a Raspberry Pi with Docker and Tailscale
-  apps.md               Android and desktop app setup, builds and widgets
+  apps.md               Android, desktop and CLI app setup, builds and widgets
   releases.md           GitHub Actions setup for app releases
+apps/
+  cli/veena.js          Veena CLI (playlists, search, playback, queue, volume)
+  android/              Android WebView app and home-screen widgets
+  desktop/              Electron desktop app and Windows installer
 extension/
   manifest.json         Manifest V3 configuration
   background.js         Service worker: owns the WASM core, storage, messaging
@@ -171,6 +177,9 @@ rust/core/
 scripts/
   build-core.mjs        Builds the Rust core for wasm32-unknown-unknown
   render-icons.mjs      Renders PNG icons from the SVG with headless Chrome
+  render-widget-previews.mjs  Renders the Android widget preview PNGs
+  render-installer-assets.mjs Renders the Windows installer artwork
+  build-windows-installer.mjs Builds the branded Windows installer
 tests/
   core.test.mjs         Node tests that call the WASM core directly
   e2e.test.mjs          Headless browser end-to-end test of the extension

@@ -46,11 +46,21 @@ if (!makensis) {
   process.exit(1);
 }
 
+function dirSize(dir) {
+  let total = 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    total += entry.isDirectory() ? dirSize(full) : fs.statSync(full).size;
+  }
+  return total;
+}
+
+const packageMb = Math.max(1, Math.round(dirSize(packagedDir) / (1024 * 1024)));
 const outFile = path.join(desktopDir, 'dist', `Veena-Setup-${version}.exe`);
-console.log(`Building ${path.relative(root, outFile)} (version ${version})...`);
+console.log(`Building ${path.relative(root, outFile)} (version ${version}, package ${packageMb} MB)...`);
 const result = spawnSync(
   makensis,
-  [`/DVERSION=${version}`, `/DVERSION4=${version4}`, 'Veena.nsi'],
+  [`/DVERSION=${version}`, `/DVERSION4=${version4}`, `/DPACKAGE_MB=${packageMb}`, 'Veena.nsi'],
   { cwd: installerDir, stdio: 'inherit' }
 );
 if (result.status !== 0) process.exit(result.status ?? 1);

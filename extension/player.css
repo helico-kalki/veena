@@ -879,9 +879,10 @@ body.resizing .main, body.resizing .side-list, body.resizing .queue-list { point
 }
 
 /* ---------- Search dialog ---------- */
-.search-dialog { width: min(920px, 94vw); max-height: 88vh; padding: 20px; }
+.search-dialog { width: min(920px, 94vw); max-height: 88vh; padding: 20px; margin: max(8vh, 28px) auto auto; }
 .search-dialog[open] { display: flex; flex-direction: column; }
-.search-dialog-form { margin: 0; }
+.search-dialog-head { display: flex; align-items: center; gap: 8px; }
+.search-dialog-form { margin: 0; flex: 1; min-width: 0; }
 .search-dialog-tools { display: flex; flex-direction: column; gap: 2px; }
 .search-dialog-filters { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 2px 0; }
 .search-filter-btn {
@@ -909,9 +910,13 @@ body.resizing .main, body.resizing .side-list, body.resizing .queue-list { point
   box-shadow: none; font-size: 15px; outline: none;
 }
 .search-dialog-box input:focus { border: none; box-shadow: none; }
-.search-dialog-close { width: 30px; height: 30px; background: transparent; border-color: transparent; color: var(--muted); }
-.search-dialog-close:hover { background: var(--surface-2); color: var(--text); }
-.search-dialog-close .ico { width: 15px; height: 15px; }
+.search-dialog-box input::-webkit-search-cancel-button { -webkit-appearance: none; display: none; }
+.search-dialog-clear { width: 28px; height: 28px; background: transparent; border-color: transparent; color: var(--muted); flex: none; }
+.search-dialog-clear:hover { background: var(--surface-2); color: var(--text); }
+.search-dialog-clear .ico { width: 14px; height: 14px; }
+.search-dialog-close { width: 36px; height: 36px; flex: none; background: var(--surface); border-color: var(--border); color: var(--text); }
+.search-dialog-close:hover { background: var(--surface-2); border-color: var(--border-2); color: var(--text); }
+.search-dialog-close .ico { width: 16px; height: 16px; }
 .search-dialog-results { overflow-y: auto; max-height: min(64vh, 620px); min-height: 140px; padding-right: 2px; display: flex; flex-direction: column; gap: 2px; }
 .sd-group-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -1137,11 +1142,22 @@ body.has-player-bar .player-toast { bottom: 82px; }
   .row-source, .row-duration { display: none; }
 
   .dialog { max-height: calc(100dvh - 24px); overflow-y: auto; }
-  .search-dialog { max-height: calc(100dvh - 24px); padding: 16px; overflow: hidden; }
+  /* Search is a full-screen page on mobile. */
+  .search-dialog {
+    width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh;
+    margin: 0; border: none; border-radius: 0; overflow: hidden;
+    padding: calc(14px + env(safe-area-inset-top, 0px)) 14px calc(14px + env(safe-area-inset-bottom, 0px));
+  }
   .search-dialog-filters { flex-wrap: nowrap; gap: 5px; padding: 8px 2px 2px; overflow-x: auto; scrollbar-width: none; }
   .search-dialog-filters::-webkit-scrollbar { display: none; }
   .search-filter-btn { flex: none; }
-  .search-dialog-results { max-height: min(54dvh, 620px); min-height: 120px; }
+  .search-dialog-results { flex: 1 1 auto; max-height: none; min-height: 0; }
+  /* Keep the More sheet above the bottom nav bar. */
+  .dialog.more-dialog {
+    margin: auto 0 var(--mnav-h);
+    padding: 16px 16px 18px;
+    max-height: calc(100dvh - 56px - var(--mnav-h));
+  }
   .picker-list { max-height: min(300px, 45dvh); }
   .picture-preview { width: 140px; height: 140px; border-radius: 18px; }
   .player-toast { bottom: calc(var(--mnav-h) + 12px); max-width: calc(100vw - 24px); }
@@ -1191,13 +1207,12 @@ body.has-player-bar .player-toast { bottom: 82px; }
 
   .queue-panel { padding: 10px 8px 8px; }
 
-  .dialog, .picker-dialog, .picture-dialog, .search-dialog { width: calc(100vw - 16px); }
+  .dialog, .picker-dialog, .picture-dialog { width: calc(100vw - 16px); }
+  .search-dialog { padding: calc(12px + env(safe-area-inset-top, 0px)) 12px calc(12px + env(safe-area-inset-bottom, 0px)); }
   .dialog { border-radius: 18px; padding: 16px 14px; }
   .dialog h3 { font-size: 17px; }
   .dialog-actions { flex-wrap: wrap; }
   .dialog-actions .btn { flex: 1 1 auto; }
-  .search-dialog { padding: 14px 12px; }
-  .search-dialog-results { max-height: min(52dvh, 620px); }
   .sd-dur { display: none; }
   .search-dialog-foot .btn { width: 100%; min-width: 0; }
   .picker-list { max-height: min(280px, 42dvh); }

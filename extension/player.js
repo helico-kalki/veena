@@ -67,6 +67,17 @@ let endedKey = null;
 let videoOverride = null; // { itemId, show } — per-track video/artwork choice
 let nearEndCount = 0;
 
+// Playback position saved across page reloads/app restarts. It is resumed once
+// for the same item so a reload does not restart the track from zero.
+const PLAYBACK_STORE_KEY = 'veena_playback_v1';
+const PLAYBACK_RESUME_MAX_AGE = 15 * 60 * 1000;
+let resumeCandidate = null;
+let pendingResumeSeek = 0;
+let lastPlaybackSave = 0;
+let endTimer = null;
+let endTimerAt = 0;
+let endTimerItem = null;
+
 let ytFrame = null;
 let scFrame = null;
 let scReady = false;
@@ -80,6 +91,91 @@ let playSession = null; // { itemId, playIdPromise, lastPos, listened, lastSent 
 // adopting them never moves/reloads an iframe.
 let preload = { key: null, engine: null, itemId: null, frame: null, audio: null, ready: false };
 let preloadTimer = null;
+
+function readStoredPlayback() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PLAYBACK_STORE_KEY) || 'null');
+    if (!raw || typeof raw !== 'object') return null;
+    if (typeof raw.itemId !== 'string' || !raw.itemId) return null;
+    if (!Number.isFinite(raw.position) || raw.position <= 1) return null;
+    if (!Number.isFinite(raw.savedAt) || Date.now() - raw.savedAt > PLAYBACK_RESUME_MAX_AGE) return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+function savePlaybackPosition(force = false) {
+  if (!loadedKey || !state || advancing || seeking) return;
+  if (!Number.isFinite(position) || position <= 1) return;
+  if (duration > 0 && position >= duration - 0.5) return;
+  const now = Date.now();
+  if (!force && now - lastPlaybackSave < 1000) return;
+  lastPlaybackSave = now;
+  try {
+    localStorage.setItem(
+      PLAYBACK_STORE_KEY,
+      JSON.stringify({ itemId: loadedKey, position, duration, savedAt: now })
+    );
+  } catch {
+    // Storage can be unavailable or full; playback must still work.
+  }
+}
+
+function clearStoredPlayback() {
+  try {
+    localStorage.removeItem(PLAYBACK_STORE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function takePendingResumeSeek() {
+  const value = pendingResumeSeek > 0 ? pendingResumeSeek : 0;
+  pendingResumeSeek = 0;
+  return value;
+}
+
+function clearEndTimer() {
+  if (endTimer) clearTimeout(endTimer);
+  endTimer = null;
+  endTimerAt = 0;
+  endTimerItem = null;
+}
+
+// For iframe engines, position updates arrive over postMessage. When the app is
+// in the background those messages (and timers) can stop. A timer set for the
+// remaining time of the track still advances the queue even without updates.
+function scheduleEndTimer() {
+  if (!state?.queue?.isPlaying || !loadedKey || advancing) {
+    clearEndTimer();
+    return;
+  }
+  if (currentEngine !== 'youtube' && currentEngine !== 'soundcloud' && currentEngine !== 'spotify') {
+    clearEndTimer();
+    return;
+  }
+  if (!(duration > 0) || !(position > 0)) return;
+  if (endedKey === loadedKey) return;
+  const margin = currentEngine === 'spotify' ? 600 : currentEngine === 'youtube' ? 900 : 800;
+  const at = Date.now() + Math.max(0, duration - position) * 1000 + margin;
+  if (endTimer && endTimerItem === loadedKey && Math.abs(at - endTimerAt) < 1200) return;
+  clearTimeout(endTimer);
+  endTimerAt = at;
+  endTimerItem = loadedKey;
+  const itemId = loadedKey;
+  const engine = currentEngine;
+  endTimer = setTimeout(() => {
+    endTimer = null;
+    endTimerAt = 0;
+    endTimerItem = null;
+    if (!state?.queue?.isPlaying || advancing || !loadedKey) return;
+    if (loadedKey !== itemId || currentEngine !== engine || endedKey === itemId) return;
+    const cur = getCurrentItem();
+    if (!cur || cur.item.id !== itemId) return;
+    handleTrackEnded();
+  }, Math.max(250, at - Date.now()));
+}
 
 let ctxMenu = null; // { items, info }
 let layoutDrag = null; // { which, startX, startW, current, handle, app }
@@ -380,6 +476,7 @@ function setupStaticIcons() {
   $('more-export-icon').innerHTML = icon('download');
   $('more-import-icon').innerHTML = icon('upload');
   $('search-dialog-icon').innerHTML = icon('search');
+  $('btn-search-dialog-clear').innerHTML = icon('x');
   $('btn-search-dialog-close').innerHTML = icon('x');
   $('btn-undo-sort').innerHTML = icon('undo');
   $('sort-btn-icon').innerHTML = icon('sort');
@@ -984,6 +1081,8 @@ function updateProgressUi() {
       },
     })
   );
+  savePlaybackPosition();
+  scheduleEndTimer();
 }
 
 function renderAll() {
@@ -1212,7 +1311,8 @@ function buildYouTubeFrame(item, isPreload) {
     if (isCurrent) {
       ytSendTo(iframe, 'setVolume', [Math.round(effectiveVolume() * 100)]);
       ytSendTo(iframe, effectiveVolume() <= 0 ? 'mute' : 'unMute');
-      if (state?.queue?.isPlaying) ytSendTo(iframe, 'playVideo');
+      // A pending resume seek is applied in onReady, when the API can take commands.
+      if (state?.queue?.isPlaying && !(pendingResumeSeek > 0)) ytSendTo(iframe, 'playVideo');
     }
   });
   return iframe;
@@ -1234,6 +1334,8 @@ function adoptYouTube(item, p) {
     ytListenTo(ytFrame);
     ytSendTo(ytFrame, 'setVolume', [Math.round(effectiveVolume() * 100)]);
     ytSendTo(ytFrame, effectiveVolume() <= 0 ? 'mute' : 'unMute');
+    const resumeAt = takePendingResumeSeek();
+    if (resumeAt > 0) ytSendTo(ytFrame, 'seekTo', [resumeAt, true]);
     if (state?.queue?.isPlaying) ytSendTo(ytFrame, 'playVideo');
   }
 }
@@ -1274,6 +1376,10 @@ function onYouTubeMessage(ev) {
       ytListen();
       ytSendCommand('setVolume', [Math.round(effectiveVolume() * 100)]);
       ytSendCommand(effectiveVolume() <= 0 ? 'mute' : 'unMute');
+      {
+        const resumeAt = takePendingResumeSeek();
+        if (resumeAt > 0) ytSendCommand('seekTo', [resumeAt, true]);
+      }
       if (state?.queue?.isPlaying) ytSendCommand('playVideo');
       break;
     case 'onStateChange':
@@ -1368,7 +1474,8 @@ function createSoundCloud(item, autoplay) {
   currentEngine = 'soundcloud';
   scReady = false;
   scListenersSent = false;
-  scPendingSeek = null;
+  const resumeAt = takePendingResumeSeek();
+  scPendingSeek = resumeAt > 0 ? resumeAt : null;
   const iframe = buildSoundCloudFrame(item, autoplay, false);
   scFrame = iframe;
   hiddenHost().appendChild(iframe);
@@ -1381,9 +1488,14 @@ function adoptSoundCloud(item, p) {
   scFrame.classList.remove('preload');
   scReady = Boolean(p.ready);
   scListenersSent = Boolean(p.ready);
-  scPendingSeek = null;
+  const resumeAt = takePendingResumeSeek();
+  scPendingSeek = resumeAt > 0 ? resumeAt : null;
   if (scReady) {
     scSend('setVolume', Math.round(effectiveVolume() * 100));
+    if (scPendingSeek != null) {
+      scSend('seekTo', Math.round(scPendingSeek * 1000));
+      scPendingSeek = null;
+    }
     if (state?.queue?.isPlaying) scSend('play');
     else scSend('pause');
   }
@@ -1485,11 +1597,17 @@ function createSpotify(item, autoplay) {
   $('spotify-holder').appendChild(iframe);
 }
 
+function applySpotifyResume() {
+  const resumeAt = takePendingResumeSeek();
+  if (resumeAt > 0) spSend('seek', { value: resumeAt });
+}
+
 function adoptSpotify(item, p) {
   currentEngine = 'spotify';
   spFrame = p.frame;
   spFrame.classList.remove('preload');
   spReady = Boolean(p.ready);
+  if (spReady) applySpotifyResume();
   if (spReady && state?.queue?.isPlaying) spSend('play');
 }
 
@@ -1500,6 +1618,7 @@ function handleSpotifyReady(role) {
     return;
   }
   spReady = true;
+  applySpotifyResume();
   if (state?.queue?.isPlaying && !advancing) spSend('play');
 }
 
@@ -1793,11 +1912,33 @@ function createDirect(item, autoplay) {
     if (loadedKey !== token || !src) return;
     media.src = src;
     media.load();
-    if (autoplay) {
+    const playNow = () => {
+      if (!autoplay) return;
       media.play().catch(() => {
         // Autoplay can be blocked when the page was opened without a gesture.
         if (state?.queue?.isPlaying) doOp('queue:setPlaying', { playing: false });
       });
+    };
+    const resumeAt = takePendingResumeSeek();
+    if (resumeAt > 0) {
+      media.addEventListener(
+        'loadedmetadata',
+        () => {
+          if (loadedKey !== token) return;
+          const max = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : 0;
+          try {
+            media.currentTime = max > 0 ? Math.min(resumeAt, Math.max(0, max - 0.5)) : resumeAt;
+          } catch {
+            // ignore
+          }
+          position = media.currentTime || resumeAt;
+          updateProgressUi();
+          playNow();
+        },
+        { once: true }
+      );
+    } else {
+      playNow();
     }
   };
   const fallback = item.playUrl || item.url;
@@ -1817,7 +1958,18 @@ function loadItem(item, autoPlay) {
   loadedKey = item.id;
   endedKey = null;
   nearEndCount = 0;
-  position = 0;
+  clearEndTimer();
+  let startAt = 0;
+  if (resumeCandidate) {
+    const candidate = resumeCandidate;
+    resumeCandidate = null;
+    const max = Number(item.duration) || 0;
+    if (candidate.itemId === item.id && candidate.position > 1 && (!max || candidate.position < max - 1.5)) {
+      startAt = candidate.position;
+    }
+  }
+  pendingResumeSeek = startAt;
+  position = startAt;
   lastRelative = null;
   duration = Number(item.duration) || 0;
   const note = $('playback-note');
@@ -1856,6 +2008,9 @@ function loadItem(item, autoPlay) {
 
 function playEngine() {
   if (!loadedKey) return;
+  // A resume seek is still pending for the fresh engine; its ready handler
+  // seeks and then starts playback, so do not start from zero now.
+  if (pendingResumeSeek > 0) return;
   endedKey = null;
   nearEndCount = 0;
   const restart = duration > 0 && position >= duration - 0.75;
@@ -1914,6 +2069,7 @@ async function seekTo(seconds) {
   lastRelative = null;
   endedKey = null;
   nearEndCount = 0;
+  pendingResumeSeek = 0;
   updateProgressUi();
   if (currentEngine === 'youtube') ytSendCommand('seekTo', [target, true]);
   else if (currentEngine === 'soundcloud') {
@@ -1979,6 +2135,7 @@ async function handleTrackEnded() {
       endedKey = null;
       position = 0;
       lastRelative = null;
+      clearStoredPlayback();
       updateProgressUi();
       const q = state?.queue;
       let added = 0;
@@ -2040,6 +2197,7 @@ function syncPlayback() {
     pauseEngine();
     progressPlaySession();
   }
+  scheduleEndTimer();
   scheduleAutoPreload(50);
   updateDocumentTitle();
 }
@@ -2888,6 +3046,12 @@ async function runGlobalSearch() {
 // Search dialog (live results while typing)
 // ---------------------------------------------------------------------------
 
+function updateSearchClearButton() {
+  const input = $('global-search-input');
+  const btn = $('btn-search-dialog-clear');
+  if (btn) btn.hidden = !(input && input.value);
+}
+
 function openSearchDialog() {
   const dlg = $('search-dialog');
   if (!dlg.open) dlg.showModal();
@@ -2895,6 +3059,7 @@ function openSearchDialog() {
   const input = $('global-search-input');
   input.focus();
   input.select();
+  updateSearchClearButton();
   const q = input.value.trim();
   if (q) runDialogSearch(q, true);
   else {
@@ -3112,6 +3277,7 @@ async function runDialogSearch(query, force = false) {
 function onDialogSearchInput() {
   const input = $('global-search-input');
   const q = input.value.trim();
+  updateSearchClearButton();
   clearTimeout(dialogSearchTimer);
   if (!q) {
     dialogSearch = { query: '', seq: dialogSearch.seq + 1, loading: false, loadingMore: false, local: [], results: [], error: null };
@@ -4592,9 +4758,18 @@ function bindEvents() {
   $('btn-new-group').addEventListener('click', () => createGroupFlow());
   $('btn-new-playlist').addEventListener('click', createPlaylistFlow);
   $('btn-recap').addEventListener('click', () => openRecap());
-  window.addEventListener('pagehide', () => endPlaySession(false));
+  window.addEventListener('pagehide', () => {
+    savePlaybackPosition(true);
+    endPlaySession(false);
+  });
+  window.addEventListener('beforeunload', () => savePlaybackPosition(true));
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') progressPlaySession();
+    if (document.visibilityState === 'hidden') {
+      savePlaybackPosition(true);
+      progressPlaySession();
+    } else if (state?.queue?.isPlaying) {
+      scheduleEndTimer();
+    }
   });
   setInterval(() => {
     if (playSession) progressPlaySession();
@@ -4718,6 +4893,12 @@ function bindEvents() {
   $('global-search-input').addEventListener('search', () => {
     const input = $('global-search-input');
     if (!input.value.trim()) onDialogSearchInput();
+  });
+  $('btn-search-dialog-clear').addEventListener('click', () => {
+    const input = $('global-search-input');
+    input.value = '';
+    onDialogSearchInput();
+    input.focus();
   });
   $('btn-search-dialog-close').addEventListener('click', closeSearchDialog);
   $('search-dialog-filters').addEventListener('click', (ev) => {
@@ -5002,6 +5183,7 @@ async function main() {
   setupStaticIcons();
   setMobileTab('now');
   bindEvents();
+  resumeCandidate = readStoredPlayback();
 
   onStateChanged((next) => applyState(next));
 

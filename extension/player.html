@@ -245,13 +245,16 @@
   </dialog>
 
   <dialog id="search-dialog" class="dialog search-dialog">
-    <form id="global-search-form" class="search-dialog-form" role="search">
-      <div class="search-dialog-box">
-        <span class="search-dialog-icon" id="search-dialog-icon"></span>
-        <input id="global-search-input" type="search" placeholder="Search track..." autocomplete="off" spellcheck="false" aria-label="Search track">
-        <button class="iconbtn search-dialog-close" id="btn-search-dialog-close" type="button" title="Close search" aria-label="Close search"></button>
-      </div>
-    </form>
+    <div class="search-dialog-head">
+      <form id="global-search-form" class="search-dialog-form" role="search">
+        <div class="search-dialog-box">
+          <span class="search-dialog-icon" id="search-dialog-icon"></span>
+          <input id="global-search-input" type="search" placeholder="Search track..." autocomplete="off" spellcheck="false" aria-label="Search track">
+          <button class="iconbtn search-dialog-clear" id="btn-search-dialog-clear" type="button" title="Clear search" aria-label="Clear search" hidden></button>
+        </div>
+      </form>
+      <button class="iconbtn search-dialog-close" id="btn-search-dialog-close" type="button" title="Close search" aria-label="Close search"></button>
+    </div>
     <div class="search-dialog-tools">
       <div class="search-dialog-filters" id="search-dialog-filters" role="group" aria-label="Search source or library">
         <button class="search-filter-btn" type="button" data-search-source="youtube" aria-pressed="true">YouTube Music</button>
