@@ -1,11 +1,3 @@
-@font-face {
-  font-family: "Geist";
-  src: url("fonts/Geist-Variable.woff2") format("woff2");
-  font-weight: 100 900;
-  font-style: normal;
-  font-display: swap;
-}
-
 :root {
   --bg: #0c0a15;
   --surface: rgba(255, 255, 255, 0.055);
@@ -15,12 +7,12 @@
   --text: #f5f3ff;
   --muted: #a9a2c9;
   --dim: #817a9f;
-  --accent: #ff3d8b;
-  --accent-warm: #ff9a3d;
+  --accent: var(--grad-2);
+  --accent-warm: var(--grad-1);
   --violet: #8b6bff;
   --green: #34d399;
   --danger: #ff6b6b;
-  --grad: linear-gradient(135deg, #ff9a3d 0%, #ff3d8b 50%, #7b5cff 100%);
+  --grad: linear-gradient(135deg, var(--grad-1) 0%, var(--grad-2) 100%);
   --font: "Geist", "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Inter", "Helvetica Neue", Arial, sans-serif;
 }
 
@@ -145,7 +137,7 @@ input { font-family: inherit; }
   background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.16); transition: background .15s ease; }
 .pref-check::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%;
   background: #fff; transition: transform .15s ease; }
-.pref-check:checked { background: linear-gradient(135deg,#ff9a3d,#ff3d8b); border-color: transparent; }
+.pref-check:checked { background: var(--grad); border-color: transparent; }
 .pref-check:checked::after { transform: translateX(14px); }
 .chip.unknown { background: var(--surface); color: var(--muted); }
 

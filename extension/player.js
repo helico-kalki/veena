@@ -11,6 +11,8 @@ import {
   openRecap,
   send,
   onStateChanged,
+  DEFAULT_APPEARANCE,
+  applyAppearance,
 } from './ui-shared.js';
 
 const $ = (id) => document.getElementById(id);
@@ -455,6 +457,7 @@ function eqHtml(playing) {
 
 function setupStaticIcons() {
   $('brand-logo').innerHTML = LOGO_SVG;
+  $('btn-open-settings').innerHTML = icon('settings');
   $('btn-hide-sidebar').innerHTML = icon('panelLeft');
   $('btn-hide-queue').innerHTML = icon('panelRight');
   $('btn-show-sidebar').innerHTML = icon('panelLeft');
@@ -472,9 +475,11 @@ function setupStaticIcons() {
   $('mnav-more-icon').innerHTML = icon('more');
   $('more-close').innerHTML = icon('x');
   $('more-radio-icon').innerHTML = icon('radio');
-  $('more-recap-icon').innerHTML = icon('sparkle');
+  $('more-recap-icon').innerHTML = icon('rewind');
   $('more-export-icon').innerHTML = icon('download');
   $('more-import-icon').innerHTML = icon('upload');
+  $('more-settings-icon').innerHTML = icon('settings');
+  $('settings-close').innerHTML = icon('x');
   $('search-dialog-icon').innerHTML = icon('search');
   $('btn-search-dialog-clear').innerHTML = icon('x');
   $('btn-search-dialog-close').innerHTML = icon('x');
@@ -598,7 +603,6 @@ function renderHeroInfo() {
   const bg = $('hero-bg');
   const note = $('playback-note');
   const link = $('open-original');
-  const chip = $('now-source');
 
   const toggleBtn = $('btn-video-toggle');
   const fsBtn = $('btn-fullscreen');
@@ -608,7 +612,6 @@ function renderHeroInfo() {
     hero.hidden = true;
     $('now-title').textContent = 'Nothing playing';
     $('now-artist').textContent = 'Pick a track from your playlist or press Shuffle play.';
-    chip.hidden = true;
     link.hidden = true;
     toggleBtn.hidden = true;
     fsBtn.hidden = true;
@@ -628,10 +631,6 @@ function renderHeroInfo() {
   const showVideo = shouldShowVideo(item);
   $('now-title').textContent = item.title || 'Untitled';
   $('now-artist').textContent = item.artist || sourceLabel(item);
-
-  chip.hidden = false;
-  chip.className = `chip ${sourceClass(item)}`;
-  chip.textContent = sourceLabel(item);
 
   const artIcon = item.source === 'youtube' || item.kind === 'video' || item.kind === 'album' ? 'video' : 'music';
   placeholder.innerHTML = icon(artIcon);
@@ -2303,7 +2302,10 @@ function setMobileTab(tab) {
 
 function openMoreSheet() {
   const dlg = $('more-dialog');
-  if (dlg && !dlg.open) dlg.showModal();
+  if (!dlg || dlg.open) return;
+  // On mobile, keep the bottom navigation visible and usable.
+  if (isMobileView()) dlg.show();
+  else dlg.showModal();
 }
 
 function closeMoreSheet() {
@@ -2311,8 +2313,53 @@ function closeMoreSheet() {
   if (dlg?.open) dlg.close();
 }
 
+function readAppearanceControls() {
+  return {
+    gradientColor1: $('settings-color1').value,
+    gradientColor2: $('settings-color2').value,
+    uiSize: Number($('settings-ui-size').value) || DEFAULT_APPEARANCE.uiSize,
+    font: $('settings-font').value,
+  };
+}
+
+function syncSettingsControls(appearance) {
+  const a = appearance || applyAppearance(state?.settings || {});
+  $('settings-color1').value = a.gradientColor1;
+  $('settings-color2').value = a.gradientColor2;
+  $('settings-ui-size').value = String(a.uiSize);
+  $('settings-ui-size-value').textContent = `${a.uiSize}%`;
+  $('settings-font').value = a.font;
+}
+
+function applySettingsDraft() {
+  const applied = applyAppearance(readAppearanceControls());
+  $('settings-ui-size-value').textContent = `${applied.uiSize}%`;
+}
+
+const saveAppearance = debounce(async () => {
+  try {
+    const res = await coreCall('settings:setAppearance', readAppearanceControls());
+    if (res?.state) state = res.state;
+  } catch (err) {
+    showToast(err?.message || 'Could not save settings.', 'error');
+  }
+}, 180);
+
+function openSettingsDialog() {
+  closeMoreSheet();
+  syncSettingsControls(applyAppearance(state?.settings || {}));
+  const dlg = $('settings-dialog');
+  if (dlg && !dlg.open) dlg.showModal();
+}
+
+function closeSettingsDialog() {
+  const dlg = $('settings-dialog');
+  if (dlg?.open) dlg.close();
+}
+
 function applyLayout() {
   if (!state) return;
+  applyAppearance(state.settings || {});
   const app = document.querySelector('.app');
   if (!app) return;
   const sw = Number(state.settings?.sidebarWidth) || 236;
@@ -4718,6 +4765,11 @@ function onKeyDown(ev) {
     closeSortMenu();
     return;
   }
+  if (ev.key === 'Escape' && $('more-dialog')?.open) {
+    ev.preventDefault();
+    closeMoreSheet();
+    return;
+  }
   const tag = (ev.target?.tagName || '').toLowerCase();
   const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || ev.target?.isContentEditable;
   if (ev.code === 'Space') {
@@ -4832,11 +4884,27 @@ function bindEvents() {
   $('btn-your-radio').addEventListener('click', startYourRadio);
 
   // Mobile bottom navigation
-  $('mnav-search').addEventListener('click', openSearchDialog);
-  $('mnav-playlists').addEventListener('click', () => setMobileTab('playlists'));
-  $('mnav-now').addEventListener('click', () => setMobileTab('now'));
-  $('mnav-playback').addEventListener('click', () => setMobileTab('playback'));
-  $('mnav-more').addEventListener('click', openMoreSheet);
+  $('mnav-search').addEventListener('click', () => {
+    closeMoreSheet();
+    openSearchDialog();
+  });
+  $('mnav-playlists').addEventListener('click', () => {
+    closeMoreSheet();
+    setMobileTab('playlists');
+  });
+  $('mnav-now').addEventListener('click', () => {
+    closeMoreSheet();
+    setMobileTab('now');
+  });
+  $('mnav-playback').addEventListener('click', () => {
+    closeMoreSheet();
+    setMobileTab('playback');
+  });
+  $('mnav-more').addEventListener('click', () => {
+    const dlg = $('more-dialog');
+    if (dlg?.open) closeMoreSheet();
+    else openMoreSheet();
+  });
   $('more-close').addEventListener('click', closeMoreSheet);
   $('more-radio').addEventListener('click', () => {
     closeMoreSheet();
@@ -4854,6 +4922,10 @@ function bindEvents() {
     closeMoreSheet();
     $('import-file').click();
   });
+  $('more-settings').addEventListener('click', () => {
+    closeMoreSheet();
+    openSettingsDialog();
+  });
   const moreDialog = $('more-dialog');
   moreDialog.addEventListener('cancel', (ev) => {
     ev.preventDefault();
@@ -4861,6 +4933,40 @@ function bindEvents() {
   });
   moreDialog.addEventListener('click', (ev) => {
     if (ev.target === moreDialog) closeMoreSheet();
+  });
+  document.addEventListener('click', (ev) => {
+    const dlg = $('more-dialog');
+    if (!dlg?.open) return;
+    if (ev.target.closest?.('#more-dialog') || ev.target.closest?.('#mnav-more')) return;
+    closeMoreSheet();
+  });
+
+  // Appearance settings
+  $('btn-open-settings').addEventListener('click', openSettingsDialog);
+  $('settings-close').addEventListener('click', closeSettingsDialog);
+  $('settings-done').addEventListener('click', closeSettingsDialog);
+  $('settings-reset').addEventListener('click', () => {
+    syncSettingsControls(DEFAULT_APPEARANCE);
+    applyAppearance(DEFAULT_APPEARANCE);
+    saveAppearance();
+  });
+  for (const id of ['settings-color1', 'settings-color2', 'settings-ui-size', 'settings-font']) {
+    $(id).addEventListener('input', () => {
+      applySettingsDraft();
+      saveAppearance();
+    });
+    $(id).addEventListener('change', () => {
+      applySettingsDraft();
+      saveAppearance();
+    });
+  }
+  const settingsDialog = $('settings-dialog');
+  settingsDialog.addEventListener('cancel', (ev) => {
+    ev.preventDefault();
+    closeSettingsDialog();
+  });
+  settingsDialog.addEventListener('click', (ev) => {
+    if (ev.target === settingsDialog) closeSettingsDialog();
   });
   $('btn-recommend-autoplay').addEventListener('click', toggleRecommendAutoplay);
   $('btn-sort').addEventListener('click', (ev) => {

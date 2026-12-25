@@ -1,4 +1,4 @@
-import { LOGO_SVG, icon, esc, coreCall, openPlayer } from './ui-shared.js';
+import { LOGO_SVG, icon, esc, coreCall, openPlayer, applyAppearance } from './ui-shared.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -827,6 +827,9 @@ function init() {
   $('nav-next').innerHTML = icon('next');
   $('dialog-icon').innerHTML = icon('warning');
   bindEvents();
+  coreCall('snapshot')
+    .then((res) => applyAppearance(res?.state?.settings || {}))
+    .catch(() => {});
   loadStats();
 }
 

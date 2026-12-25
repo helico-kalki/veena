@@ -38,6 +38,15 @@ fn json_state(state: &State) -> Value {
     json!({ "state": state })
 }
 
+fn normalize_hex_color(value: &str) -> Option<String> {
+    let t = value.trim();
+    if t.len() == 7 && t.starts_with('#') && t[1..].chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(t.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
 /// Priority factors are stored between 0.1 and 10.0 (1.0 = normal).
 fn normalized_priority(value: f64) -> f64 {
     if !value.is_finite() || value <= 0.0 {
@@ -207,6 +216,22 @@ impl Engine {
         }
         if !self.state.settings.volume.is_finite() {
             self.state.settings.volume = 0.8;
+        }
+        if normalize_hex_color(&self.state.settings.gradient_color_1).is_none() {
+            self.state.settings.gradient_color_1 = "#ff9a3d".to_string();
+        }
+        if normalize_hex_color(&self.state.settings.gradient_color_2).is_none() {
+            self.state.settings.gradient_color_2 = "#7b5cff".to_string();
+        }
+        if !self.state.settings.ui_size.is_finite() {
+            self.state.settings.ui_size = 100.0;
+        }
+        self.state.settings.ui_size = (self.state.settings.ui_size.clamp(85.0, 125.0) / 5.0).round() * 5.0;
+        if !matches!(
+            self.state.settings.font.as_str(),
+            "geist" | "martian-mono" | "roboto" | "host-grotesk"
+        ) {
+            self.state.settings.font = "geist".to_string();
         }
         self.state.settings.volume = self.state.settings.volume.clamp(0.0, 1.0);
         if !matches!(self.state.queue.repeat.as_str(), "off" | "all" | "one") {
@@ -2350,6 +2375,28 @@ impl Engine {
     pub fn set_recommend_autoplay(&mut self, data: &Value) -> Value {
         let enabled = data.get("enabled").and_then(Value::as_bool).unwrap_or(true);
         self.state.settings.recommend_autoplay = enabled;
+        json_state(&self.state)
+    }
+
+    pub fn set_appearance(&mut self, data: &Value) -> Value {
+        if let Some(v) = data.get("gradientColor1").and_then(Value::as_str) {
+            if let Some(color) = normalize_hex_color(v) {
+                self.state.settings.gradient_color_1 = color;
+            }
+        }
+        if let Some(v) = data.get("gradientColor2").and_then(Value::as_str) {
+            if let Some(color) = normalize_hex_color(v) {
+                self.state.settings.gradient_color_2 = color;
+            }
+        }
+        if let Some(v) = data.get("uiSize").and_then(Value::as_f64).filter(|v| v.is_finite()) {
+            self.state.settings.ui_size = (v.clamp(85.0, 125.0) / 5.0).round() * 5.0;
+        }
+        if let Some(v) = data.get("font").and_then(Value::as_str) {
+            if matches!(v, "geist" | "martian-mono" | "roboto" | "host-grotesk") {
+                self.state.settings.font = v.to_string();
+            }
+        }
         json_state(&self.state)
     }
 

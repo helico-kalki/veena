@@ -1,6 +1,6 @@
 // Persistent bottom player bar shown on the player and recap pages.
 // It shows the current queue item and controls it from any Veena page.
-import { icon, esc, fmtTime, sourceLabel, coreCall, onStateChanged, openPlayer } from './ui-shared.js';
+import { icon, esc, fmtTime, sourceLabel, coreCall, onStateChanged, openPlayer, applyAppearance } from './ui-shared.js';
 
 const BAR_ID = 'veena-player-bar';
 
@@ -272,6 +272,7 @@ function render() {
 function applyState(next) {
   if (!next) return;
   state = next;
+  applyAppearance(state.settings || {});
   render();
 }
 

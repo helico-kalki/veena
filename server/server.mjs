@@ -35,6 +35,7 @@ const EXACT_FILES = new Map([
   ['/index.html', 'player.html'],
   ['/player.html', 'player.html'],
   ['/player.js', 'player.js'],
+  ['/theme.css', 'theme.css'],
   ['/player.css', 'player.css'],
   ['/player-bar.js', 'player-bar.js'],
   ['/player-bar.css', 'player-bar.css'],

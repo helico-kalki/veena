@@ -1,11 +1,3 @@
-@font-face {
-  font-family: "Geist";
-  src: url("fonts/Geist-Variable.woff2") format("woff2");
-  font-weight: 100 900;
-  font-style: normal;
-  font-display: swap;
-}
-
 :root {
   --bg: #07060d;
   --text: #f7f5ff;
@@ -15,7 +7,7 @@
   --glass-2: rgba(255, 255, 255, 0.09);
   --border: rgba(255, 255, 255, 0.1);
   --border-2: rgba(255, 255, 255, 0.18);
-  --grad: linear-gradient(100deg, #ff9a3d 0%, #ff3d8b 48%, #7b5cff 100%);
+  --grad: linear-gradient(100deg, var(--grad-1) 0%, var(--grad-2) 100%);
   --font: "Geist", "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Inter", "Helvetica Neue", Arial, sans-serif;
 }
 
@@ -252,7 +244,7 @@ h1, h2, h3, p { margin: 0; }
   display: inline-block;
   padding: 0.02em 0.04em 0.14em;
   margin: -0.02em 0 -0.14em;
-  background: linear-gradient(100deg, var(--a1), var(--a2) 52%, var(--a3));
+  background: var(--grad);
   -webkit-background-clip: text; background-clip: text; color: transparent;
 }
 .slide-head { flex: none; }

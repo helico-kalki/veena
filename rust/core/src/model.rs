@@ -10,6 +10,22 @@ fn default_priority_factor() -> f64 {
     1.0
 }
 
+fn default_gradient_color_1() -> String {
+    "#ff9a3d".to_string()
+}
+
+fn default_gradient_color_2() -> String {
+    "#7b5cff".to_string()
+}
+
+fn default_ui_size() -> f64 {
+    100.0
+}
+
+fn default_font() -> String {
+    "geist".to_string()
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -31,6 +47,14 @@ pub struct Settings {
     pub recommend_autoplay: bool,
     /// Mixed top-level sidebar order. Tokens are "playlist:<id>" or "group:<id>".
     pub sidebar_order: Vec<String>,
+    /// First color of the app gradient, as #rrggbb.
+    pub gradient_color_1: String,
+    /// Second color of the app gradient, as #rrggbb.
+    pub gradient_color_2: String,
+    /// Interface scale in percent (85-125).
+    pub ui_size: f64,
+    /// Interface font: geist, martian-mono, roboto or host-grotesk.
+    pub font: String,
 }
 
 impl Default for Settings {
@@ -47,6 +71,10 @@ impl Default for Settings {
             queue_hidden: false,
             recommend_autoplay: true,
             sidebar_order: Vec::new(),
+            gradient_color_1: default_gradient_color_1(),
+            gradient_color_2: default_gradient_color_2(),
+            ui_size: default_ui_size(),
+            font: default_font(),
         }
     }
 }

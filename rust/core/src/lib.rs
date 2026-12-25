@@ -148,6 +148,7 @@ fn dispatch(op: &str, input: &str) -> Result<Value, String> {
         "settings:setShowPageButton" => Ok(engine.set_show_page_button(&data)),
         "settings:setLayout" => Ok(engine.set_layout(&data)),
         "settings:setRecommendAutoplay" => Ok(engine.set_recommend_autoplay(&data)),
+        "settings:setAppearance" => Ok(engine.set_appearance(&data)),
         "sidebar:setOrder" => engine.set_sidebar_order(&data),
         "playlist:setExcludeFromRadio" => engine.set_playlist_exclude_from_radio(&data),
         "items:setExcludeFromRadio" => engine.set_item_exclude_from_radio(&data),

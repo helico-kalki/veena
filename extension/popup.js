@@ -1,4 +1,4 @@
-import { LOGO_SVG, icon, esc, fmtTime, sourceLabel, sourceClass, coreCall, send, openPlayer } from './ui-shared.js';
+import { LOGO_SVG, icon, esc, fmtTime, sourceLabel, sourceClass, coreCall, send, openPlayer, applyAppearance } from './ui-shared.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -334,6 +334,7 @@ function renderMini() {
 
 function renderAll() {
   if (!state) return;
+  applyAppearance(state.settings || {});
   const pref = $('pref-page-btn');
   if (pref) pref.checked = state.settings?.showPageButton !== false;
   renderPageCard();

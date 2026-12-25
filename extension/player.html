@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Veena — Player</title>
+  <link rel="stylesheet" href="theme.css">
   <link rel="stylesheet" href="player.css">
   <link rel="stylesheet" href="player-bar.css">
 </head>
@@ -15,6 +16,7 @@
         <div class="side-brand-text">
           <span class="brand-name">Veena</span>
         </div>
+        <button class="iconbtn tiny" id="btn-open-settings" type="button" title="Settings" aria-label="Settings"></button>
         <button class="iconbtn tiny panel-hide-btn" id="btn-hide-sidebar" type="button" title="Hide sidebar" aria-label="Hide sidebar"></button>
       </div>
 
@@ -78,7 +80,6 @@
           <div class="hero-info">
             <div class="hero-topline">
               <span class="now-label" id="now-label">Now playing</span>
-              <span class="chip" id="now-source" hidden></span>
             </div>
             <h1 class="now-title" id="now-title">Nothing playing</h1>
             <div class="now-artist" id="now-artist">Pick a track from your playlist or press Shuffle play.</div>
@@ -328,6 +329,56 @@
           <span class="more-item-sub">Load playlists and songs from a file</span>
         </span>
       </button>
+      <button class="more-item" id="more-settings" type="button">
+        <span class="more-item-ico" id="more-settings-icon"></span>
+        <span class="more-item-text">
+          <span class="more-item-title">Settings</span>
+          <span class="more-item-sub">Colors, UI size and font</span>
+        </span>
+      </button>
+    </div>
+  </dialog>
+
+  <dialog id="settings-dialog" class="dialog settings-dialog" aria-labelledby="settings-title">
+    <div class="settings-head">
+      <h3 id="settings-title">Settings</h3>
+      <button class="iconbtn settings-close" id="settings-close" type="button" title="Close" aria-label="Close"></button>
+    </div>
+    <div class="settings-body">
+      <section class="settings-section">
+        <span class="settings-label">Gradient colors</span>
+        <div class="settings-colors">
+          <label class="settings-color" for="settings-color1">
+            <span>Color 1</span>
+            <input id="settings-color1" type="color" value="#ff9a3d">
+          </label>
+          <label class="settings-color" for="settings-color2">
+            <span>Color 2</span>
+            <input id="settings-color2" type="color" value="#7b5cff">
+          </label>
+        </div>
+        <div class="settings-preview" aria-hidden="true"></div>
+      </section>
+      <section class="settings-section">
+        <label class="settings-label" for="settings-ui-size">UI size</label>
+        <div class="settings-size-row">
+          <input id="settings-ui-size" type="range" min="85" max="125" step="5" value="100">
+          <span class="settings-size-value" id="settings-ui-size-value">100%</span>
+        </div>
+      </section>
+      <section class="settings-section">
+        <label class="settings-label" for="settings-font">Font</label>
+        <select id="settings-font">
+          <option value="geist">Geist</option>
+          <option value="martian-mono">Martian Mono</option>
+          <option value="roboto">Roboto</option>
+          <option value="host-grotesk">Host Grotesk</option>
+        </select>
+      </section>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="btn ghost" id="settings-reset">Reset</button>
+      <button type="button" class="btn primary" id="settings-done">Done</button>
     </div>
   </dialog>
 

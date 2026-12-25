@@ -10,6 +10,10 @@ export {
   sourceLabel,
   sourceClass,
   debounce,
+  DEFAULT_APPEARANCE,
+  UI_FONTS,
+  normalizeAppearance,
+  applyAppearance,
 } from '/shared-ui.js';
 
 async function requestJson(url, body) {

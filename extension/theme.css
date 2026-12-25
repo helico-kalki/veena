@@ -1,0 +1,48 @@
+/* Shared appearance layer: bundled fonts, gradient colors and UI scale. */
+@font-face {
+  font-family: "Geist";
+  src: url("fonts/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Martian Mono";
+  src: url("fonts/MartianMono-Variable.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Roboto";
+  src: url("fonts/Roboto-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Host Grotesk";
+  src: url("fonts/HostGrotesk-Variable.woff2") format("woff2");
+  font-weight: 300 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --grad-1: #ff9a3d;
+  --grad-2: #7b5cff;
+  --grad: linear-gradient(135deg, var(--grad-1) 0%, var(--grad-2) 100%);
+  --ui-scale: 1;
+  --font: "Geist", "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Inter", "Helvetica Neue", Arial, sans-serif;
+}
+
+html {
+  zoom: var(--ui-scale, 1);
+}
+
+#bp-logo-g stop:nth-child(1) { stop-color: var(--grad-1); }
+#bp-logo-g stop:nth-child(2) { stop-color: color-mix(in srgb, var(--grad-1) 50%, var(--grad-2)); }
+#bp-logo-g stop:nth-child(3) { stop-color: var(--grad-2); }
