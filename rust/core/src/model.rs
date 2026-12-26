@@ -14,6 +14,10 @@ fn default_gradient_color_1() -> String {
     "#ff9a3d".to_string()
 }
 
+fn default_gradient_color_mid() -> String {
+    "#ff3d8b".to_string()
+}
+
 fn default_gradient_color_2() -> String {
     "#7b5cff".to_string()
 }
@@ -49,7 +53,9 @@ pub struct Settings {
     pub sidebar_order: Vec<String>,
     /// First color of the app gradient, as #rrggbb.
     pub gradient_color_1: String,
-    /// Second color of the app gradient, as #rrggbb.
+    /// Middle color of the app gradient, as #rrggbb.
+    pub gradient_color_mid: String,
+    /// Last color of the app gradient, as #rrggbb.
     pub gradient_color_2: String,
     /// Interface scale in percent (85-125).
     pub ui_size: f64,
@@ -72,6 +78,7 @@ impl Default for Settings {
             recommend_autoplay: true,
             sidebar_order: Vec::new(),
             gradient_color_1: default_gradient_color_1(),
+            gradient_color_mid: default_gradient_color_mid(),
             gradient_color_2: default_gradient_color_2(),
             ui_size: default_ui_size(),
             font: default_font(),
@@ -162,6 +169,8 @@ pub struct Playlist {
 pub struct PlaylistGroup {
     pub id: String,
     pub name: String,
+    /// Optional parent group id. Groups can be nested inside other groups.
+    pub parent_id: Option<String>,
     /// Leave the playlists in this group out of "My radio".
     pub exclude_from_radio: bool,
     pub created_at: u64,

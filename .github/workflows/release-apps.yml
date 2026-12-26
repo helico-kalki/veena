@@ -173,3 +173,128 @@ jobs:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
           files: release-assets/*
           fail_on_unmatched_files: true
+
+  browser-extensions:
+    name: Firefox and Safari extension packages
+    needs: android
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'dev' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build browser extension packages
+        run: npm run browser:build
+
+      - name: Collect browser extension packages
+        run: |
+          mkdir -p release-assets
+          cp apps/firefox/dist/veena-firefox-*.zip "release-assets/Veena-${VERSION}-firefox.zip"
+          cp apps/safari/dist/veena-safari-extension-*.zip "release-assets/Veena-${VERSION}-safari-extension.zip"
+
+      - name: Upload browser extension packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-extensions
+          path: release-assets/*
+          if-no-files-found: error
+
+      - name: Add browser extension packages to release
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.tag != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          files: release-assets/*
+          fail_on_unmatched_files: true
+
+  desktop-macos:
+    name: macOS desktop app
+    needs: browser-extensions
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'dev' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install desktop dependencies
+        run: npm ci --prefix apps/desktop
+
+      - name: Package macOS app (x64)
+        run: node apps/desktop/build.mjs darwin --arch=x64
+
+      - name: Package macOS app (arm64)
+        run: node apps/desktop/build.mjs darwin --arch=arm64
+
+      - name: Collect macOS archives
+        run: |
+          mkdir -p release-assets
+          for arch in x64 arm64; do
+            ditto -c -k --sequesterRsrc --keepParent "apps/desktop/dist/Veena-darwin-${arch}/Veena.app" "release-assets/Veena-${VERSION}-macos-${arch}.zip"
+          done
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos
+          path: release-assets/*
+          if-no-files-found: error
+
+      - name: Add macOS files to release
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.tag != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          files: release-assets/*
+          fail_on_unmatched_files: true
+
+  ios-simulator:
+    name: iOS Simulator app
+    needs: desktop-macos
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'dev' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build iOS Simulator app
+        run: node scripts/build-ios.mjs
+
+      - name: Collect iOS Simulator archive
+        run: |
+          mkdir -p release-assets
+          ditto -c -k --sequesterRsrc --keepParent "apps/ios/build/Build/Products/Debug-iphonesimulator/Veena.app" "release-assets/Veena-${VERSION}-ios-simulator.zip"
+
+      - name: Upload iOS Simulator artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator
+          path: release-assets/*
+          if-no-files-found: error
+
+      - name: Add iOS Simulator app to release
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.tag != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          files: release-assets/*
+          fail_on_unmatched_files: true

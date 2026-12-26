@@ -14,6 +14,12 @@
     "app:desktop:build": "npm --prefix apps/desktop run build",
     "app:windows:installer": "node scripts/build-windows-installer.mjs",
     "app:android:build": "node scripts/build-android.mjs",
+    "app:ios:build": "node scripts/build-ios.mjs",
+    "app:mac:build": "npm --prefix apps/desktop run build:mac",
+    "browser:build": "node scripts/build-firefox.mjs && node scripts/build-safari.mjs",
+    "browser:firefox:build": "node scripts/build-firefox.mjs",
+    "browser:safari:build": "node scripts/build-safari.mjs",
+    "icons:render": "node scripts/render-icons.mjs",
     "cli": "node apps/cli/veena.js"
   },
   "devDependencies": {

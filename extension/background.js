@@ -1,7 +1,11 @@
 // Veena service worker: owns the Rust/WASM core, persistence and messaging.
 import { createCore } from './core_glue.js';
 
+// Firefox and Safari expose the Promise-based browser namespace.
+if (globalThis.browser && !globalThis.chrome) globalThis.chrome = globalThis.browser;
+
 const STORAGE_KEY = 'veena_state_v1';
+const SERVER_KEY = 'veena_server_v1';
 const PLAYER_PAGE = 'player.html';
 const READ_ONLY_OPS = new Set(['snapshot', 'search', 'search:ytm', 'search:soundcloud', 'search:spotify', 'search:deezer', 'search:mediathek', 'url:classify', 'stats:recap']);
 // History updates are persisted but not broadcast, so they never re-render open views.
@@ -9,6 +13,11 @@ const SILENT_OPS = new Set(['history:start', 'history:progress', 'history:finish
 
 let corePromise = null;
 let coreChain = Promise.resolve();
+let serverConfigCache = null;
+let remoteStreamAbort = null;
+let remoteStreamRetry = null;
+let remoteStreamRunning = false;
+let remoteStreamGeneration = 0;
 let cachedState = null;
 let lastBadgeSig = null;
 let badgeTimer = null;
@@ -170,8 +179,22 @@ async function refreshBadgeStatus() {
   const seq = ++badgeSeq;
   try {
     if (!cachedState) {
-      const stored = await chrome.storage.local.get(STORAGE_KEY);
-      cachedState = stored?.[STORAGE_KEY] || null;
+      let remoteState = null;
+      try {
+        const cfg = await ensureServerConfig();
+        if (cfg.enabled) {
+          const snap = await remoteCoreCall(cfg, 'snapshot', {});
+          remoteState = snap?.state || null;
+        }
+      } catch {
+        remoteState = null;
+      }
+      if (remoteState) {
+        cachedState = remoteState;
+      } else {
+        const stored = await chrome.storage.local.get(STORAGE_KEY);
+        cachedState = stored?.[STORAGE_KEY] || null;
+      }
       if (cachedState) lastBadgeSig = badgeStateSig(cachedState);
     }
     const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
@@ -218,6 +241,261 @@ function broadcastState(state, reason) {
     .catch(() => {});
 }
 
+// ---------------------------------------------------------------------------
+// Optional server connection. By default Veena runs fully locally in the
+// extension. A server only shares the library between devices.
+// ---------------------------------------------------------------------------
+
+function normalizeServerUrl(value) {
+  let url = String(value || '').trim();
+  if (!url) return '';
+  if (!/^https?:\/\//i.test(url)) {
+    const local = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\])/i.test(url);
+    url = `${local ? 'http' : 'https'}://${url}`;
+  }
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    if (!parsed.hostname) return '';
+  } catch {
+    return '';
+  }
+  return url.replace(/\/+$/, '');
+}
+
+function normalizeServerConfig(raw) {
+  const cfg = raw && typeof raw === 'object' ? raw : {};
+  const url = normalizeServerUrl(cfg.url);
+  return { enabled: Boolean(cfg.enabled && url), url };
+}
+
+async function ensureServerConfig() {
+  if (!serverConfigCache) {
+    const stored = await chrome.storage.local.get(SERVER_KEY);
+    serverConfigCache = normalizeServerConfig(stored?.[SERVER_KEY]);
+  }
+  if (serverConfigCache.enabled && !remoteStreamRunning) {
+    startRemoteEvents(serverConfigCache);
+  }
+  return serverConfigCache;
+}
+
+async function remoteFetch(cfg, pathname, options = {}) {
+  const method = options.method || 'GET';
+  let res;
+  try {
+    res = await fetch(`${cfg.url}${pathname}`, {
+      method,
+      headers: options.body ? { 'Content-Type': 'application/json', Accept: 'application/json' } : { Accept: 'application/json' },
+      body: options.body ? JSON.stringify(options.body) : undefined,
+      cache: 'no-store',
+      signal: AbortSignal.timeout(options.timeout || 30000),
+    });
+  } catch (err) {
+    const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+    throw new Error(
+      timedOut
+        ? `The Veena server at ${cfg.url} did not answer in time.`
+        : `Could not reach the Veena server at ${cfg.url}. Check the address and that the server is running.`
+    );
+  }
+  let payload = null;
+  try {
+    payload = await res.json();
+  } catch {
+    payload = null;
+  }
+  if (!res.ok || (payload && typeof payload.error === 'string')) {
+    throw new Error(payload?.error || `The Veena server returned ${res.status}.`);
+  }
+  return payload;
+}
+
+async function remoteCoreCall(cfg, op, data = {}) {
+  return remoteFetch(cfg, '/api/core', { method: 'POST', body: { op, data: { ...data, now: Date.now() } } });
+}
+
+async function testServer(rawUrl) {
+  const url = normalizeServerUrl(rawUrl);
+  if (!url) throw new Error('Enter a valid server URL, for example https://veena.example.ts.net.');
+  let res;
+  try {
+    res = await fetch(`${url}/api/health`, {
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch (err) {
+    const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+    throw new Error(
+      timedOut
+        ? `The Veena server at ${url} did not answer in time.`
+        : `Could not reach the Veena server at ${url}. Check the address and that the server is running.`
+    );
+  }
+  let payload = null;
+  try {
+    payload = await res.json();
+  } catch {
+    payload = null;
+  }
+  if (!res.ok || !payload?.ok || payload?.app !== 'veena') {
+    throw new Error('That address does not answer as a Veena server.');
+  }
+  return { ok: true, url };
+}
+
+function startRemoteEvents(cfg) {
+  const generation = ++remoteStreamGeneration;
+  remoteStreamRunning = true;
+  const connect = async () => {
+    if (generation !== remoteStreamGeneration || !serverConfigCache?.enabled) return;
+    const controller = new AbortController();
+    remoteStreamAbort = controller;
+    try {
+      const res = await fetch(`${cfg.url}/api/events`, {
+        headers: { Accept: 'text/event-stream' },
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let eventName = '';
+      let dataLines = [];
+      const flush = () => {
+        if (!dataLines.length) {
+          eventName = '';
+          return;
+        }
+        const name = eventName;
+        const data = dataLines.join('\n');
+        eventName = '';
+        dataLines = [];
+        if (name !== 'state') return;
+        try {
+          const msg = JSON.parse(data);
+          if (msg?.state) {
+            cachedState = msg.state;
+            updateBadge(msg.state);
+            broadcastState(msg.state, 'server');
+          }
+        } catch {
+          // Ignore malformed events.
+        }
+      };
+      const handleLine = (line) => {
+        if (line === '') {
+          flush();
+          return;
+        }
+        if (line.startsWith(':')) return;
+        if (line.startsWith('event:')) {
+          eventName = line.slice(6).trim();
+          return;
+        }
+        if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''));
+      };
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (generation !== remoteStreamGeneration) return;
+        buffer += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buffer.indexOf('\n')) >= 0) {
+          let line = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 1);
+          if (line.endsWith('\r')) line = line.slice(0, -1);
+          handleLine(line);
+        }
+      }
+    } catch {
+      if (generation !== remoteStreamGeneration) return;
+    }
+    if (generation !== remoteStreamGeneration) return;
+    remoteStreamAbort = null;
+    remoteStreamRetry = setTimeout(() => {
+      remoteStreamRetry = null;
+      connect();
+    }, 4000);
+  };
+  connect();
+}
+
+function stopRemoteEvents() {
+  remoteStreamGeneration += 1;
+  remoteStreamRunning = false;
+  if (remoteStreamAbort) {
+    try {
+      remoteStreamAbort.abort();
+    } catch {
+      // ignore
+    }
+    remoteStreamAbort = null;
+  }
+  if (remoteStreamRetry) {
+    clearTimeout(remoteStreamRetry);
+    remoteStreamRetry = null;
+  }
+}
+
+async function applyServerConfig(next, options = {}) {
+  stopRemoteEvents();
+  serverConfigCache = normalizeServerConfig(next);
+  if (serverConfigCache.enabled) {
+    startRemoteEvents(serverConfigCache);
+    try {
+      const snap = await remoteCoreCall(serverConfigCache, 'snapshot', {});
+      if (snap?.state) {
+        cachedState = snap.state;
+        lastBadgeSig = badgeStateSig(snap.state);
+        broadcastState(snap.state, 'server:connect');
+        updateBadge(snap.state);
+      }
+    } catch (err) {
+      console.warn('Veena: could not read the server library', err);
+    }
+  } else if (options.broadcastLocal !== false) {
+    try {
+      const core = await getCore();
+      const snap = core.call('snapshot', {});
+      if (snap?.state) {
+        cachedState = snap.state;
+        lastBadgeSig = badgeStateSig(snap.state);
+        broadcastState(snap.state, 'server:local');
+        updateBadge(snap.state);
+      }
+    } catch {
+      // Local core is still starting.
+    }
+  }
+}
+
+async function setServerConfig({ enabled, url } = {}) {
+  const current = await ensureServerConfig();
+  const cleanUrl = normalizeServerUrl(url) || current.url || '';
+  const next = { enabled: Boolean(enabled && cleanUrl), url: cleanUrl };
+  if (enabled) {
+    if (!cleanUrl) throw new Error('Enter the server URL, for example https://veena.example.ts.net.');
+    await testServer(cleanUrl);
+  }
+  serverConfigCache = next;
+  await chrome.storage.local.set({ [SERVER_KEY]: next });
+  await applyServerConfig(next);
+  return next;
+}
+
+async function runRemoteCoreOp(cfg, op, data = {}) {
+  const result = await remoteCoreCall(cfg, op, data);
+  if (!READ_ONLY_OPS.has(op) && !SILENT_OPS.has(op) && result?.state) {
+    cachedState = result.state;
+    updateBadge(result.state);
+    broadcastState(result.state, op);
+  }
+  return result;
+}
+
 async function getCore() {
   if (!corePromise) {
     corePromise = (async () => {
@@ -255,6 +533,8 @@ function enqueue(task) {
 }
 
 async function runCoreOp(op, data = {}) {
+  const serverCfg = await ensureServerConfig();
+  if (serverCfg.enabled) return runRemoteCoreOp(serverCfg, op, data);
   const core = await getCore();
   const result = core.call(op, { ...data, now: Date.now() });
   if (!READ_ONLY_OPS.has(op)) {
@@ -762,6 +1042,13 @@ async function resolveMediathekVideo(msg) {
 async function searchExternal(query, opts = {}) {
   const q = String(query || '').trim();
   if (!q) return { results: [] };
+  const serverCfg = await ensureServerConfig();
+  if (serverCfg.enabled) {
+    return remoteFetch(serverCfg, '/api/search', {
+      method: 'POST',
+      body: { query: q, source: opts.source, pages: opts.pages, cursors: opts.cursors },
+    });
+  }
   const providers = [
     { source: 'youtube', run: searchYouTubeMusic },
     { source: 'spotify', run: searchSpotify },
@@ -821,6 +1108,14 @@ async function handleMessage(msg) {
       return fetchSoundCloudTracks(msg.ids, msg.clientId);
     case 'mediathek:resolve':
       return resolveMediathekVideo(msg);
+    case 'server:get': {
+      const cfg = await ensureServerConfig();
+      return { enabled: cfg.enabled, url: cfg.url, localAvailable: true };
+    }
+    case 'server:test':
+      return testServer(msg.url);
+    case 'server:set':
+      return setServerConfig({ enabled: msg.enabled, url: msg.url });
     case 'ping':
       return { ok: true };
     default:
@@ -871,8 +1166,11 @@ chrome.windows.onFocusChanged.addListener(() => {
 
 chrome.runtime.onStartup.addListener(() => {
   ensureYoutubeRefererRule();
+  ensureServerConfig().catch(() => {});
   pauseAfterBrowserStart();
 });
+
+ensureServerConfig().catch(() => {});
 chrome.runtime.onInstalled.addListener(() => {
   ensureYoutubeRefererRule();
   getCore()

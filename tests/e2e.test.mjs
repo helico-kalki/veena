@@ -1692,7 +1692,7 @@ try {
       }),
       { label: 'playlist context menu' }
     );
-    assert.deepEqual(plMenu, ['Play playlist', 'Play next', 'Add to queue', 'Add to playlist', 'Move to group', 'Exclude playlist from My radio', 'Priority factor…', 'Export playlist', 'Change picture', 'Rename', 'Delete']);
+    assert.deepEqual(plMenu, ['Play playlist', 'Play next', 'Add to queue', 'Add to playlist', 'Duplicate playlist', 'Copy playlist', 'Move to group', 'Exclude playlist from My radio', 'Priority factor…', 'Export playlist', 'Change picture', 'Rename', 'Delete']);
     await player.evaluate(() => {
       [...document.querySelectorAll('#context-menu .ctx-item')].find((b) => b.textContent.trim() === 'Play next').click();
     });
@@ -1870,7 +1870,7 @@ try {
     }, fa.id);
     await waitFor(() => player.evaluate(() => !document.getElementById('context-menu').hidden), { label: 'playlist context menu open' });
     const sideMenu = await player.evaluate(() => [...document.querySelectorAll('#context-menu .ctx-item')].map((b) => b.textContent.trim()));
-    assert.deepEqual(sideMenu, ['Play playlist', 'Play next', 'Add to queue', 'Add to playlist', 'Move to group', 'Exclude playlist from My radio', 'Priority factor…', 'Export playlist', 'Change picture', 'Rename', 'Delete']);
+    assert.deepEqual(sideMenu, ['Play playlist', 'Play next', 'Add to queue', 'Add to playlist', 'Duplicate playlist', 'Copy playlist', 'Move to group', 'Exclude playlist from My radio', 'Priority factor…', 'Export playlist', 'Change picture', 'Rename', 'Delete']);
     await player.evaluate(() => {
       [...document.querySelectorAll('#context-menu .ctx-item')].find((b) => b.textContent.trim() === 'Add to queue').click();
     });
@@ -2263,7 +2263,7 @@ try {
     }, groupId);
     await waitFor(() => player.evaluate(() => !document.getElementById('context-menu').hidden), { label: 'group menu open' });
     const groupMenu = await player.evaluate(() => [...document.querySelectorAll('#context-menu .ctx-item')].map((b) => b.textContent.trim()));
-    assert.deepEqual(groupMenu, ['Play group', 'Shuffle group', 'Exclude group from My radio', 'Rename group', 'Delete group']);
+    assert.deepEqual(groupMenu, ['Play group', 'Shuffle group', 'New subgroup…', 'Move group to…', 'Exclude group from My radio', 'Rename group', 'Delete group']);
     await player.evaluate(() => {
       [...document.querySelectorAll('#context-menu .ctx-item')].find((b) => b.textContent.trim() === 'Rename group').click();
     });

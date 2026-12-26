@@ -193,7 +193,7 @@ public class MainActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView hint = new TextView(this);
-        hint.setText("Use the address of your self-hosted Veena website, for example http://192.168.1.50:8899 on your local network or https://your-pi.your-tailnet.ts.net with Tailscale. On an emulator, http://10.0.2.2:8899 points to this computer. The app checks the server before it saves the address.");
+        hint.setText("Use the address of your self-hosted Veena website, for example http://192.168.1.50:8899 on your local network or https://your-pi.your-tailnet.ts.net with Tailscale. On an emulator, http://10.0.2.2:8899 points to this computer. The app checks the server before it saves the address.\n\nYou do not need a server to use Veena locally: the browser extension runs fully on this device, and the desktop app starts its own local server on the computer.");
         hint.setTextSize(13);
         hint.setTextColor(Color.parseColor("#A9A2C9"));
         hint.setLineSpacing(0, 1.15f);

@@ -33,8 +33,9 @@
 
 :root {
   --grad-1: #ff9a3d;
+  --grad-mid: #ff3d8b;
   --grad-2: #7b5cff;
-  --grad: linear-gradient(135deg, var(--grad-1) 0%, var(--grad-2) 100%);
+  --grad: linear-gradient(135deg, var(--grad-1) 0%, var(--grad-mid) 48%, var(--grad-2) 100%);
   --ui-scale: 1;
   --font: "Geist", "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Inter", "Helvetica Neue", Arial, sans-serif;
 }
@@ -44,5 +45,5 @@ html {
 }
 
 #bp-logo-g stop:nth-child(1) { stop-color: var(--grad-1); }
-#bp-logo-g stop:nth-child(2) { stop-color: color-mix(in srgb, var(--grad-1) 50%, var(--grad-2)); }
+#bp-logo-g stop:nth-child(2) { stop-color: var(--grad-mid); }
 #bp-logo-g stop:nth-child(3) { stop-color: var(--grad-2); }

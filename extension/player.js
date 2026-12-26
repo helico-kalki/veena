@@ -12,8 +12,14 @@ import {
   send,
   onStateChanged,
   DEFAULT_APPEARANCE,
+  UI_FONTS,
   applyAppearance,
+  getServerInfo,
+  testServer,
+  saveServerConfig,
 } from './ui-shared.js';
+
+if (globalThis.browser && !globalThis.chrome) globalThis.chrome = globalThis.browser;
 
 const $ = (id) => document.getElementById(id);
 
@@ -183,6 +189,21 @@ let ctxMenu = null; // { items, info }
 let layoutDrag = null; // { which, startX, startW, current, handle, app }
 let pickerItems = null; // tracks waiting for an "Add to playlist" target
 let groupPickerPlaylistId = null;
+let groupPickerGroupId = null;
+let serverInfo = null;
+let settingsServerMode = 'local';
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault();
+  installPrompt = event;
+  const btn = $('more-install');
+  if (btn) btn.hidden = false;
+});
+window.addEventListener('appinstalled', () => {
+  installPrompt = null;
+  const btn = $('more-install');
+  if (btn) btn.hidden = true;
+});
 let collapsedGroups = loadCollapsedGroups();
 let picturePlaylistId = null;
 let pictureDraft = null;
@@ -340,16 +361,16 @@ async function removeTrackFromPlaylist(playlistId, itemId) {
   return res;
 }
 
-async function setOfflineCopy(item, offline) {
-  const pl = getActivePlaylist();
-  if (!pl || !item) return;
+async function setOfflineCopy(item, offline, playlistId = null) {
+  const plId = playlistId || getActivePlaylist()?.id;
+  if (!plId || !item) return;
   if (offline && !offlineEligible(item)) {
     showToast('Offline copies are only available for direct audio and video links.', 'error');
     return;
   }
   const key = offlineKey(item);
   if (!offline) {
-    const res = await doOp('items:setOffline', { playlistId: pl.id, itemId: item.id, offline: false });
+    const res = await doOp('items:setOffline', { playlistId: plId, itemId: item.id, offline: false });
     if (!res) return;
     await offlineDelete(key);
     showToast('Offline copy removed');
@@ -363,7 +384,7 @@ async function setOfflineCopy(item, offline) {
     const blob = await res.blob();
     if (!blob.size) throw new Error('The file is empty.');
     await offlinePut(key, { blob, savedAt: Date.now(), url, type: blob.type || '' });
-    const op = await doOp('items:setOffline', { playlistId: pl.id, itemId: item.id, offline: true });
+    const op = await doOp('items:setOffline', { playlistId: plId, itemId: item.id, offline: true });
     if (!op) {
       await offlineDelete(key);
       return;
@@ -478,8 +499,16 @@ function setupStaticIcons() {
   $('more-recap-icon').innerHTML = icon('rewind');
   $('more-export-icon').innerHTML = icon('download');
   $('more-import-icon').innerHTML = icon('upload');
+  $('more-install-icon').innerHTML = icon('download');
+  $('more-server-icon').innerHTML = icon('server');
   $('more-settings-icon').innerHTML = icon('settings');
+  if (window.VeenaNative) {
+    if ($('more-server')) $('more-server').hidden = true;
+    if ($('more-install')) $('more-install').hidden = true;
+  }
   $('settings-close').innerHTML = icon('x');
+  $('settings-head-icon').innerHTML = icon('settings');
+  $('settings-font-caret').innerHTML = icon('chevron');
   $('search-dialog-icon').innerHTML = icon('search');
   $('btn-search-dialog-clear').innerHTML = icon('x');
   $('btn-search-dialog-close').innerHTML = icon('x');
@@ -527,6 +556,79 @@ function sideItemHtml(pl, i) {
   </div>`;
 }
 
+function topLevelGroupIds(groups) {
+  const ids = new Set(groups.map((g) => g.id));
+  return new Set(
+    groups
+      .filter((g) => !g.parentId || g.parentId === g.id || !ids.has(g.parentId))
+      .map((g) => g.id)
+  );
+}
+
+function groupHasDescendant(groups, groupId, candidateId) {
+  let cur = candidateId;
+  const seen = new Set();
+  while (cur && !seen.has(cur)) {
+    if (cur === groupId) return true;
+    seen.add(cur);
+    const g = groups.find((x) => x.id === cur);
+    cur = g?.parentId || null;
+  }
+  return false;
+}
+
+function groupOptionList(groups) {
+  const ids = new Set(groups.map((g) => g.id));
+  const children = new Map();
+  for (const g of groups) {
+    const key = g.parentId && g.parentId !== g.id && ids.has(g.parentId) ? g.parentId : '';
+    if (!children.has(key)) children.set(key, []);
+    children.get(key).push(g);
+  }
+  const out = [];
+  const seen = new Set();
+  const walk = (parentId, depth) => {
+    for (const g of children.get(parentId) || []) {
+      if (seen.has(g.id)) continue;
+      seen.add(g.id);
+      out.push({ group: g, depth });
+      walk(g.id, depth + 1);
+    }
+  };
+  walk('', 0);
+  for (const g of groups) {
+    if (!seen.has(g.id)) out.push({ group: g, depth: 0 });
+  }
+  return out;
+}
+
+function groupHtml(group, byIndex, groupById, playlists, topIds) {
+  const groups = [...groupById.values()];
+  const childGroups = groups.filter((g) => g.parentId === group.id && g.id !== group.id);
+  const members = byIndex.filter(({ pl }) => pl.groupId === group.id);
+  const collapsed = collapsedGroups.has(group.id);
+  const inner = [
+    ...childGroups.map((g) => groupHtml(g, byIndex, groupById, playlists, topIds)),
+    ...members.map(({ pl, i }) => sideItemHtml(pl, i)),
+  ].join('');
+  const nested = !topIds.has(group.id);
+  const count = members.length;
+  return `<div class="side-group${collapsed ? ' collapsed' : ''}${nested ? ' nested' : ''}" data-group-id="${esc(group.id)}" data-token="group:${esc(group.id)}">
+    <div class="side-group-head" data-group-id="${esc(group.id)}" draggable="true" title="Drag to reorder · drop playlists or groups here">
+      <span class="side-group-grip" aria-hidden="true">${icon('grip')}</span>
+      <button class="side-group-toggle" type="button" data-action="group-toggle" aria-expanded="${collapsed ? 'false' : 'true'}" title="${collapsed ? 'Expand group' : 'Collapse group'}" aria-label="${collapsed ? 'Expand group' : 'Collapse group'}">${icon('chevron')}</button>
+      <span class="side-group-icon">${icon('folder')}</span>
+      <span class="side-group-name">${esc(group.name)}</span>
+      <div class="side-hover">
+        <button class="iconbtn" type="button" data-action="group-rename" title="Rename group" aria-label="Rename group">${icon('edit')}</button>
+        <button class="iconbtn del" type="button" data-action="group-delete" title="Delete group" aria-label="Delete group">${icon('trash')}</button>
+      </div>
+      <button class="iconbtn side-more" type="button" data-action="group-more" title="More actions" aria-label="More actions">${icon('more')}</button>
+    </div>
+    <div class="side-group-items">${inner || `<div class="side-group-empty">Drop playlists or groups here</div>`}</div>
+  </div>`;
+}
+
 function renderSidebar() {
   const list = $('side-playlists');
   const playlists = state.playlists || [];
@@ -539,9 +641,10 @@ function renderSidebar() {
     const grouped = new Set(playlists.filter((pl) => pl.groupId && groupIds.has(pl.groupId)).map((pl) => pl.id));
     const groupById = new Map(groups.map((g) => [g.id, g]));
     const playlistById = new Map(playlists.map((pl, i) => [pl.id, { pl, i }]));
+    const topIds = topLevelGroupIds(groups);
     const valid = new Set();
     for (const pl of playlists) if (!grouped.has(pl.id)) valid.add(`playlist:${pl.id}`);
-    for (const group of groups) valid.add(`group:${group.id}`);
+    for (const groupId of topIds) valid.add(`group:${groupId}`);
     const ordered = [];
     const seen = new Set();
     for (const raw of state.settings?.sidebarOrder || []) {
@@ -557,6 +660,7 @@ function renderSidebar() {
       ordered.push(token);
     }
     for (const group of groups) {
+      if (!topIds.has(group.id)) continue;
       const token = `group:${group.id}`;
       if (seen.has(token)) continue;
       seen.add(token);
@@ -571,22 +675,7 @@ function renderSidebar() {
       }
       const group = groupById.get(token.slice('group:'.length));
       if (!group) continue;
-      const members = byIndex.filter(({ pl }) => pl.groupId === group.id);
-      const collapsed = collapsedGroups.has(group.id);
-      parts.push(`<div class="side-group${collapsed ? ' collapsed' : ''}" data-group-id="${esc(group.id)}" data-token="group:${esc(group.id)}">
-        <div class="side-group-head" data-group-id="${esc(group.id)}" draggable="true" title="Drag to reorder · drop playlists here">
-          <span class="side-group-grip" aria-hidden="true">${icon('grip')}</span>
-          <button class="side-group-toggle" type="button" data-action="group-toggle" aria-expanded="${collapsed ? 'false' : 'true'}" title="${collapsed ? 'Expand group' : 'Collapse group'}" aria-label="${collapsed ? 'Expand group' : 'Collapse group'}">${icon('chevron')}</button>
-          <span class="side-group-icon">${icon('folder')}</span>
-          <span class="side-group-name">${esc(group.name)}</span>
-          <div class="side-hover">
-            <button class="iconbtn" type="button" data-action="group-rename" title="Rename group" aria-label="Rename group">${icon('edit')}</button>
-            <button class="iconbtn del" type="button" data-action="group-delete" title="Delete group" aria-label="Delete group">${icon('trash')}</button>
-          </div>
-          <button class="iconbtn side-more" type="button" data-action="group-more" title="More actions" aria-label="More actions">${icon('more')}</button>
-        </div>
-        <div class="side-group-items">${members.length ? members.map(({ pl, i }) => sideItemHtml(pl, i)).join('') : `<div class="side-group-empty">Drop playlists here</div>`}</div>
-      </div>`);
+      parts.push(groupHtml(group, byIndex, groupById, playlists, topIds));
     }
     list.innerHTML = parts.join('');
   }
@@ -2313,9 +2402,332 @@ function closeMoreSheet() {
   if (dlg?.open) dlg.close();
 }
 
+const COLOR_TARGET_LABELS = {
+  'settings-color1': 'Color 1',
+  'settings-colorMid': 'Color 2',
+  'settings-color2': 'Color 3',
+};
+const COLOR_PRESETS = ['#ff9a3d', '#ff3d8b', '#7b5cff', '#ffd166', '#ff6b6b', '#34d399', '#3ab7ff', '#f5f3ff'];
+let colorPicker = null; // { targetId, label, h, s, v, original }
+
+function clamp01(n) {
+  return Math.max(0, Math.min(1, n));
+}
+
+function normalizeHexInput(value) {
+  const raw = String(value || '').trim();
+  const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(raw);
+  if (!m) return null;
+  let hex = m[1].toLowerCase();
+  if (hex.length === 3) hex = hex.split('').map((c) => c + c).join('');
+  return `#${hex}`;
+}
+
+function hexToRgb(hex) {
+  const clean = normalizeHexInput(hex);
+  if (!clean) return null;
+  const n = parseInt(clean.slice(1), 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+
+function rgbToHex(r, g, b) {
+  const to = (n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+  return `#${to(r)}${to(g)}${to(b)}`;
+}
+
+function rgbToHsv(r, g, b) {
+  r /= 255;
+  g /= 255;
+  b /= 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  let h = 0;
+  if (d) {
+    if (max === r) h = ((g - b) / d) % 6;
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h *= 60;
+    if (h < 0) h += 360;
+  }
+  return { h, s: max === 0 ? 0 : d / max, v: max };
+}
+
+function hsvToRgb(h, s, v) {
+  const hh = ((h % 360) + 360) % 360;
+  const c = v * s;
+  const x = c * (1 - Math.abs(((hh / 60) % 2) - 1));
+  const m = v - c;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  if (hh < 60) [r, g, b] = [c, x, 0];
+  else if (hh < 120) [r, g, b] = [x, c, 0];
+  else if (hh < 180) [r, g, b] = [0, c, x];
+  else if (hh < 240) [r, g, b] = [0, x, c];
+  else if (hh < 300) [r, g, b] = [x, 0, c];
+  else [r, g, b] = [c, 0, x];
+  return { r: (r + m) * 255, g: (g + m) * 255, b: (b + m) * 255 };
+}
+
+function pickerHex() {
+  if (!colorPicker) return '#000000';
+  const rgb = hsvToRgb(colorPicker.h, colorPicker.s, colorPicker.v);
+  return rgbToHex(rgb.r, rgb.g, rgb.b);
+}
+
+function updateColorControl(targetId, hex) {
+  const input = $(targetId);
+  if (input) input.value = hex;
+  const chip = document.querySelector(`[data-color-chip="${targetId}"]`);
+  if (chip) chip.style.background = hex;
+  const label = document.querySelector(`[data-color-hex="${targetId}"]`);
+  if (label) label.textContent = hex;
+}
+
+function paintColorPicker(updateHex = true) {
+  if (!colorPicker) return;
+  const hex = pickerHex();
+  const sv = $('color-picker-sv');
+  const hue = $('color-picker-hue');
+  const svThumb = $('color-picker-sv-thumb');
+  const hueThumb = $('color-picker-hue-thumb');
+  if (sv) {
+    sv.style.setProperty('--cp-hue', String(Math.round(colorPicker.h)));
+    sv.setAttribute('aria-valuenow', String(Math.round(colorPicker.s * 100)));
+    sv.setAttribute('aria-valuetext', `Saturation ${Math.round(colorPicker.s * 100)}%, brightness ${Math.round(colorPicker.v * 100)}%`);
+  }
+  if (svThumb) {
+    svThumb.style.left = `${colorPicker.s * 100}%`;
+    svThumb.style.top = `${(1 - colorPicker.v) * 100}%`;
+    svThumb.style.background = hex;
+  }
+  if (hue) {
+    hue.setAttribute('aria-valuenow', String(Math.round(colorPicker.h)));
+    hue.setAttribute('aria-valuetext', `${Math.round(colorPicker.h)} degrees`);
+  }
+  if (hueThumb) hueThumb.style.left = `${(colorPicker.h / 360) * 100}%`;
+  const cur = $('color-picker-cur');
+  if (cur) cur.style.background = hex;
+  const prev = $('color-picker-prev');
+  if (prev) prev.style.background = colorPicker.original;
+  const title = $('color-picker-title');
+  if (title) title.textContent = colorPicker.label;
+  const hexInput = $('color-picker-hex');
+  if (hexInput && updateHex) hexInput.value = hex;
+}
+
+function applyPickerColor(updateHex = true) {
+  if (!colorPicker) return;
+  const hex = pickerHex();
+  paintColorPicker(updateHex);
+  updateColorControl(colorPicker.targetId, hex);
+  applySettingsDraft();
+  saveAppearance();
+}
+
+function setPickerColor(hex, updateHex = true) {
+  if (!colorPicker) return;
+  const rgb = hexToRgb(hex);
+  if (!rgb) return;
+  const hsv = rgbToHsv(rgb.r, rgb.g, rgb.b);
+  colorPicker.h = hsv.h;
+  colorPicker.s = hsv.s;
+  colorPicker.v = hsv.v;
+  applyPickerColor(updateHex);
+}
+
+function positionColorPicker(anchor) {
+  const pop = $('color-picker');
+  if (!pop || !anchor) return;
+  const ar = anchor.getBoundingClientRect();
+  const pr = pop.getBoundingClientRect();
+  const margin = 10;
+  const left = Math.min(window.innerWidth - pr.width - margin, Math.max(margin, ar.left));
+  let top = ar.bottom + 8;
+  if (top + pr.height > window.innerHeight - margin) top = Math.max(margin, ar.top - pr.height - 8);
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+}
+
+function closeColorPicker() {
+  const pop = $('color-picker');
+  if (!pop || pop.hidden) return false;
+  pop.hidden = true;
+  if (colorPicker) {
+    const trigger = document.querySelector(`.settings-color-btn[data-color-target="${colorPicker.targetId}"]`);
+    if (trigger) trigger.setAttribute('aria-expanded', 'false');
+  }
+  colorPicker = null;
+  return true;
+}
+
+function openColorPicker(targetId, anchor) {
+  const input = $(targetId);
+  if (!input) return;
+  const startHex = normalizeHexInput(input.value) || '#000000';
+  const rgb = hexToRgb(startHex);
+  const hsv = rgbToHsv(rgb.r, rgb.g, rgb.b);
+  closeColorPicker();
+  closeFontMenu();
+  colorPicker = {
+    targetId,
+    label: COLOR_TARGET_LABELS[targetId] || 'Color',
+    h: hsv.h,
+    s: hsv.s,
+    v: hsv.v,
+    original: startHex,
+  };
+  const pop = $('color-picker');
+  pop.hidden = false;
+  if (anchor) anchor.setAttribute('aria-expanded', 'true');
+  paintColorPicker(true);
+  positionColorPicker(anchor);
+}
+
+function bindColorDrag(el, onMove) {
+  if (!el) return;
+  el.addEventListener('pointerdown', (ev) => {
+    if (ev.button != null && ev.button !== 0) return;
+    ev.preventDefault();
+    try {
+      el.setPointerCapture(ev.pointerId);
+    } catch {
+      // ignore
+    }
+    const move = (e) => onMove(e.clientX, e.clientY);
+    move(ev.clientX, ev.clientY);
+    const up = () => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+  });
+}
+
+function initColorPickerControls() {
+  const presets = $('color-picker-presets');
+  if (presets) {
+    presets.innerHTML = COLOR_PRESETS.map(
+      (hex) => `<button type="button" class="cp-preset" data-preset="${hex}" title="${hex}" aria-label="Use color ${hex}" style="background:${hex}"></button>`
+    ).join('');
+    presets.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-preset]');
+      if (btn && colorPicker) setPickerColor(btn.dataset.preset, true);
+    });
+  }
+  bindColorDrag($('color-picker-sv'), (x, y) => {
+    if (!colorPicker) return;
+    const r = $('color-picker-sv').getBoundingClientRect();
+    colorPicker.s = clamp01((x - r.left) / r.width);
+    colorPicker.v = 1 - clamp01((y - r.top) / r.height);
+    applyPickerColor(true);
+  });
+  bindColorDrag($('color-picker-hue'), (x) => {
+    if (!colorPicker) return;
+    const r = $('color-picker-hue').getBoundingClientRect();
+    colorPicker.h = clamp01((x - r.left) / r.width) * 360;
+    applyPickerColor(true);
+  });
+  const hexInput = $('color-picker-hex');
+  if (hexInput) {
+    hexInput.addEventListener('input', () => {
+      if (!colorPicker) return;
+      const hex = normalizeHexInput(hexInput.value);
+      if (hex) setPickerColor(hex, false);
+    });
+    hexInput.addEventListener('change', () => {
+      if (!colorPicker) return;
+      const hex = normalizeHexInput(hexInput.value);
+      if (hex) setPickerColor(hex, true);
+      else hexInput.value = pickerHex();
+    });
+    hexInput.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter') return;
+      ev.preventDefault();
+      hexInput.blur();
+    });
+  }
+  $('color-picker-done')?.addEventListener('click', closeColorPicker);
+  const sv = $('color-picker-sv');
+  if (sv) {
+    sv.addEventListener('keydown', (ev) => {
+      if (!colorPicker) return;
+      const step = ev.shiftKey ? 0.1 : 0.04;
+      if (ev.key === 'ArrowLeft') colorPicker.s = clamp01(colorPicker.s - step);
+      else if (ev.key === 'ArrowRight') colorPicker.s = clamp01(colorPicker.s + step);
+      else if (ev.key === 'ArrowUp') colorPicker.v = clamp01(colorPicker.v + step);
+      else if (ev.key === 'ArrowDown') colorPicker.v = clamp01(colorPicker.v - step);
+      else return;
+      ev.preventDefault();
+      applyPickerColor(true);
+    });
+  }
+  const hue = $('color-picker-hue');
+  if (hue) {
+    hue.addEventListener('keydown', (ev) => {
+      if (!colorPicker) return;
+      const step = ev.shiftKey ? 20 : 5;
+      if (ev.key === 'ArrowLeft') colorPicker.h = (((colorPicker.h - step) % 360) + 360) % 360;
+      else if (ev.key === 'ArrowRight') colorPicker.h = (colorPicker.h + step) % 360;
+      else return;
+      ev.preventDefault();
+      applyPickerColor(true);
+    });
+  }
+}
+
+function closeFontMenu() {
+  const menu = $('settings-font-menu');
+  if (!menu || menu.hidden) return false;
+  menu.hidden = true;
+  $('settings-font-btn')?.setAttribute('aria-expanded', 'false');
+  return true;
+}
+
+function openFontMenu() {
+  const menu = $('settings-font-menu');
+  if (!menu) return;
+  closeColorPicker();
+  menu.hidden = false;
+  $('settings-font-btn')?.setAttribute('aria-expanded', 'true');
+}
+
+function syncFontControl(font) {
+  const key = Object.prototype.hasOwnProperty.call(UI_FONTS, font) ? font : DEFAULT_APPEARANCE.font;
+  const hidden = $('settings-font');
+  if (hidden) hidden.value = key;
+  const value = $('settings-font-value');
+  if (value) {
+    value.textContent = UI_FONTS[key].label;
+    value.style.fontFamily = UI_FONTS[key].family;
+  }
+  const menu = $('settings-font-menu');
+  if (menu) {
+    for (const opt of menu.querySelectorAll('[data-font]')) {
+      const on = opt.dataset.font === key;
+      opt.setAttribute('aria-selected', on ? 'true' : 'false');
+      opt.classList.toggle('selected', on);
+    }
+  }
+}
+
+function syncSizeSlider(value) {
+  const slider = $('settings-ui-size');
+  if (!slider) return;
+  const min = Number(slider.min) || 85;
+  const max = Number(slider.max) || 125;
+  const pct = max > min ? ((Number(value) - min) / (max - min)) * 100 : 0;
+  slider.style.setProperty('--fill', `${Math.max(0, Math.min(100, pct))}%`);
+}
+
 function readAppearanceControls() {
   return {
     gradientColor1: $('settings-color1').value,
+    gradientColorMid: $('settings-colorMid').value,
     gradientColor2: $('settings-color2').value,
     uiSize: Number($('settings-ui-size').value) || DEFAULT_APPEARANCE.uiSize,
     font: $('settings-font').value,
@@ -2324,16 +2736,21 @@ function readAppearanceControls() {
 
 function syncSettingsControls(appearance) {
   const a = appearance || applyAppearance(state?.settings || {});
-  $('settings-color1').value = a.gradientColor1;
-  $('settings-color2').value = a.gradientColor2;
+  updateColorControl('settings-color1', a.gradientColor1);
+  updateColorControl('settings-colorMid', a.gradientColorMid);
+  updateColorControl('settings-color2', a.gradientColor2);
   $('settings-ui-size').value = String(a.uiSize);
   $('settings-ui-size-value').textContent = `${a.uiSize}%`;
-  $('settings-font').value = a.font;
+  syncSizeSlider(a.uiSize);
+  syncFontControl(a.font);
+  closeColorPicker();
+  closeFontMenu();
 }
 
 function applySettingsDraft() {
   const applied = applyAppearance(readAppearanceControls());
   $('settings-ui-size-value').textContent = `${applied.uiSize}%`;
+  syncSizeSlider(applied.uiSize);
 }
 
 const saveAppearance = debounce(async () => {
@@ -2345,14 +2762,141 @@ const saveAppearance = debounce(async () => {
   }
 }, 180);
 
+function setServerModeUi(mode, focus = false) {
+  settingsServerMode = mode === 'server' ? 'server' : 'local';
+  for (const btn of document.querySelectorAll('#server-mode [data-server-mode]')) {
+    btn.setAttribute('aria-pressed', btn.dataset.serverMode === settingsServerMode ? 'true' : 'false');
+  }
+  const row = $('server-url-row');
+  if (row) row.hidden = settingsServerMode !== 'server';
+  if (focus && settingsServerMode === 'server') {
+    const input = $('settings-server-url');
+    input?.focus({ preventScroll: true });
+    input?.select?.();
+  }
+}
+
+async function refreshServerControls() {
+  const modeWrap = $('server-mode');
+  const urlRow = $('server-url-row');
+  const hint = $('settings-server-hint');
+  const status = $('settings-server-status');
+  const input = $('settings-server-url');
+  if (!modeWrap || !urlRow || !status) return;
+  try {
+    serverInfo = await getServerInfo();
+  } catch (err) {
+    serverInfo = { platform: 'extension', canChange: true, enabled: false, url: '' };
+  }
+  status.classList.remove('error', 'ok');
+  if (!serverInfo.canChange) {
+    modeWrap.hidden = true;
+    urlRow.hidden = true;
+    if (hint) hint.textContent = 'Using this Veena server';
+    status.textContent = `This page runs on your Veena server${serverInfo.url ? ` (${serverInfo.url})` : ''}. No cloud server is needed. You can also use Veena locally in the browser extension without a server.`;
+    return;
+  }
+  modeWrap.hidden = false;
+  if (hint) hint.textContent = serverInfo.enabled ? 'Connected' : 'Optional — no server needed';
+  if (input) input.value = serverInfo.url || '';
+  setServerModeUi(serverInfo.enabled ? 'server' : 'local');
+  if (serverInfo.enabled) {
+    status.textContent = `Connected to ${serverInfo.url}. Your playlists come from this server.`;
+    status.classList.add('ok');
+  } else {
+    status.textContent = 'You do not need a server. Veena runs locally in this browser. Connect a server to share your library between devices.';
+  }
+}
+
+async function connectServerFromSettings() {
+  const input = $('settings-server-url');
+  const status = $('settings-server-status');
+  const btn = $('settings-server-connect');
+  if (!input || !status) return;
+  const rawUrl = input.value.trim();
+  if (!rawUrl) {
+    status.textContent = 'Enter the server URL, for example https://veena.example.ts.net.';
+    status.classList.add('error');
+    status.classList.remove('ok');
+    input.focus();
+    return;
+  }
+  const oldLabel = btn?.textContent || 'Connect';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Connecting…';
+  }
+  status.textContent = 'Checking the server…';
+  status.classList.remove('error', 'ok');
+  try {
+    const tested = await testServer(rawUrl);
+    const res = await saveServerConfig({ enabled: true, url: tested?.url || rawUrl });
+    const url = res?.url || tested?.url || rawUrl;
+    serverInfo = { ...(serverInfo || { canChange: true, localAvailable: true }), enabled: true, url };
+    input.value = url;
+    const hint = $('settings-server-hint');
+    if (hint) hint.textContent = 'Connected';
+    status.textContent = `Connected to ${url}. Your playlists come from this server.`;
+    status.classList.add('ok');
+    try {
+      const snap = await coreCall('snapshot');
+      if (snap?.state) applyState(snap.state);
+    } catch {
+      // The background also sends the connected state.
+    }
+    showToast(`Connected to ${url}`);
+  } catch (err) {
+    status.textContent = err?.message || 'Could not connect to the server.';
+    status.classList.add('error');
+    status.classList.remove('ok');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = oldLabel;
+    }
+  }
+}
+
+async function useLocalServerFromSettings() {
+  const status = $('settings-server-status');
+  const oldUrl = serverInfo?.url || $('settings-server-url')?.value.trim() || '';
+  try {
+    const res = await saveServerConfig({ enabled: false, url: oldUrl });
+    serverInfo = { ...(serverInfo || { canChange: true, localAvailable: true }), enabled: false, url: res?.url || oldUrl };
+    const hint = $('settings-server-hint');
+    if (hint) hint.textContent = 'Optional — no server needed';
+    if (status) {
+      status.textContent = 'You do not need a server. Veena runs locally in this browser. Connect a server to share your library between devices.';
+      status.classList.remove('error', 'ok');
+    }
+    try {
+      const snap = await coreCall('snapshot');
+      if (snap?.state) applyState(snap.state);
+    } catch {
+      // The background also sends the local state.
+    }
+    showToast('Using Veena locally on this device');
+  } catch (err) {
+    if (serverInfo?.enabled) setServerModeUi('server');
+    if (status) {
+      status.textContent = err?.message || 'Could not switch to local mode.';
+      status.classList.add('error');
+      status.classList.remove('ok');
+    }
+  }
+}
+
 function openSettingsDialog() {
   closeMoreSheet();
   syncSettingsControls(applyAppearance(state?.settings || {}));
+  refreshServerControls();
   const dlg = $('settings-dialog');
   if (dlg && !dlg.open) dlg.showModal();
 }
 
 function closeSettingsDialog() {
+  closeColorPicker();
+  closeFontMenu();
   const dlg = $('settings-dialog');
   if (dlg?.open) dlg.close();
 }
@@ -3177,6 +3721,7 @@ function renderSearchDialog() {
             <span class="sd-cover">${thumb(item)}</span>
             <span class="sd-main"><span class="sd-title">${esc(item.title || 'Untitled')}</span><span class="sd-artist">${esc(item.artist || sourceLabel(item))}${entry.playlistName ? ` · ${esc(entry.playlistName)}` : ''}</span></span>
             <span class="sd-dur">${item.duration ? fmtTime(item.duration) : ''}</span>
+            <button class="iconbtn sd-more" type="button" data-action="sd-more" title="More actions" aria-label="More actions" aria-haspopup="menu">${icon('more')}</button>
           </div>`;
         })
         .join('')
@@ -3197,6 +3742,7 @@ function renderSearchDialog() {
             <span class="sd-main"><span class="sd-title">${esc(item.title || 'Untitled')}</span><span class="sd-artist">${esc(item.artist || sourceLabel(item))}</span></span>
             <span class="sd-dur">${item.duration ? fmtTime(item.duration) : ''}</span>
             ${playable ? `<button class="iconbtn sd-add" type="button" data-action="sd-add" title="Add to active playlist" aria-label="Add to active playlist">${icon('plus')}</button>` : `<span class="result-open-hint" aria-hidden="true">${icon('external')}</span>`}
+            <button class="iconbtn sd-more" type="button" data-action="sd-more" title="More actions" aria-label="More actions" aria-haspopup="menu">${icon('more')}</button>
           </div>`;
         })
         .join('')
@@ -3474,10 +4020,13 @@ function toggleGroupCollapsed(id) {
   if (state) renderSidebar();
 }
 
-async function createGroupFlow(assignPlaylistId = null) {
+async function createGroupFlow(assignPlaylistId = null, parentGroupId = null) {
+  const parent = parentGroupId ? (state.playlistGroups || []).find((g) => g.id === parentGroupId) : null;
   const name = await promptText({
-    title: 'New group',
-    text: 'Give your new playlist group a name.',
+    title: parentGroupId ? 'New subgroup' : 'New group',
+    text: parent
+      ? `Add a group inside “${parent.name}”.`
+      : 'Give your new playlist group a name.',
     value: '',
     placeholder: 'e.g. Workout',
     okText: 'Create',
@@ -3488,12 +4037,16 @@ async function createGroupFlow(assignPlaylistId = null) {
     showToast('Group name cannot be empty.', 'error');
     return null;
   }
-  const res = await doOp('group:create', { name: clean });
+  if (parentGroupId) {
+    collapsedGroups.delete(parentGroupId);
+    saveCollapsedGroups();
+  }
+  const res = await doOp('group:create', { name: clean, parentId: parentGroupId || undefined });
   if (!res?.groupId) return null;
   if (assignPlaylistId) {
     await doOp('playlist:setGroup', { id: assignPlaylistId, groupId: res.groupId });
   }
-  showToast(`Created group “${res.name || clean}”`);
+  showToast(`Created ${parentGroupId ? 'subgroup' : 'group'} “${res.name || clean}”`);
   return res.groupId;
 }
 
@@ -3518,9 +4071,12 @@ async function renameGroupFlow(id) {
 async function deleteGroupFlow(id) {
   const group = (state.playlistGroups || []).find((g) => g.id === id);
   if (!group) return;
+  const subgroups = (state.playlistGroups || []).filter((g) => g.parentId === id);
   const ok = await confirmAction({
     title: `Delete group “${group.name}”?`,
-    text: 'Playlists inside this group stay in your library.',
+    text: subgroups.length
+      ? 'Subgroups move up one level. Playlists inside this group stay in your library.'
+      : 'Playlists inside this group stay in your library.',
     okText: 'Delete group',
   });
   if (!ok) return;
@@ -3534,30 +4090,116 @@ function closeGroupPicker() {
   const dlg = $('group-picker-dialog');
   if (dlg?.open) dlg.close();
   groupPickerPlaylistId = null;
+  groupPickerGroupId = null;
+}
+
+function groupPickerOption(gid, name, sub, idx, depth, selected) {
+  return `<button class="picker-item" type="button" data-group-id="${esc(gid)}" style="padding-left:${10 + Math.max(0, depth) * 15}px">
+    <span class="picker-cover" style="${coverStyle(idx)}">${icon('folder')}</span>
+    <span class="picker-text-wrap">
+      <span class="picker-name">${esc(name)}</span>
+      <span class="picker-count">${esc(sub)}</span>
+    </span>
+    ${selected ? `<span class="picker-check">${icon('check')}</span>` : ''}
+  </button>`;
+}
+
+function groupPickerSub(group, playlists) {
+  const direct = playlists.filter((p) => p.groupId === group.id).length;
+  const children = (state.playlistGroups || []).filter((g) => g.parentId === group.id && g.id !== group.id).length;
+  let sub = `${direct} playlist${direct === 1 ? '' : 's'}`;
+  if (children) sub += ` · ${children} subgroup${children === 1 ? '' : 's'}`;
+  return sub;
 }
 
 function openGroupPicker(playlistId) {
   const pl = state?.playlists?.find((p) => p.id === playlistId);
   if (!pl) return;
   groupPickerPlaylistId = playlistId;
+  groupPickerGroupId = null;
+  $('group-picker-title').textContent = 'Move to group';
   $('group-picker-text').textContent = `Choose a group for “${pl.name}”.`;
   const groups = state.playlistGroups || [];
-  const opt = (gid, name, sub, idx) => `<button class="picker-item" type="button" data-group-id="${esc(gid)}">
-    <span class="picker-cover" style="${coverStyle(idx)}">${icon('folder')}</span>
-    <span class="picker-text-wrap">
-      <span class="picker-name">${esc(name)}</span>
-      <span class="picker-count">${esc(sub)}</span>
-    </span>
-    ${(pl.groupId || null) === (gid || null) ? `<span class="picker-check">${icon('check')}</span>` : ''}
-  </button>`;
-  const rows = [opt('', 'No group', 'Show with ungrouped playlists', 0)];
-  groups.forEach((g, i) => {
-    const n = state.playlists.filter((p) => p.groupId === g.id).length;
-    rows.push(opt(g.id, g.name, `${n} playlist${n === 1 ? '' : 's'}`, i + 1));
+  const playlists = state.playlists || [];
+  const rows = [groupPickerOption('', 'No group', 'Show with ungrouped playlists', 0, 0, !pl.groupId)];
+  groupOptionList(groups).forEach(({ group: g, depth }, i) => {
+    rows.push(groupPickerOption(g.id, g.name, groupPickerSub(g, playlists), i + 1, depth, pl.groupId === g.id));
   });
   $('group-picker-list').innerHTML = rows.join('');
+  $('group-picker-new').hidden = false;
   const dlg = $('group-picker-dialog');
   if (!dlg.open) dlg.showModal();
+}
+
+function openGroupPickerForGroup(groupId) {
+  const group = (state?.playlistGroups || []).find((g) => g.id === groupId);
+  if (!group) return;
+  groupPickerPlaylistId = null;
+  groupPickerGroupId = groupId;
+  $('group-picker-title').textContent = 'Move group to';
+  $('group-picker-text').textContent = `Choose a parent group for “${group.name}”.`;
+  const groups = state.playlistGroups || [];
+  const playlists = state.playlists || [];
+  const validParent = group.parentId && groups.some((g) => g.id === group.parentId && g.id !== group.id);
+  const rows = [
+    groupPickerOption('', 'Top level', 'Show with the main sidebar items', 0, 0, !validParent),
+  ];
+  groupOptionList(groups).forEach(({ group: g, depth }, i) => {
+    if (g.id === groupId || groupHasDescendant(groups, groupId, g.id)) return;
+    rows.push(
+      groupPickerOption(g.id, g.name, groupPickerSub(g, playlists), i + 1, depth, group.parentId === g.id)
+    );
+  });
+  $('group-picker-list').innerHTML = rows.join('');
+  $('group-picker-new').hidden = true;
+  const dlg = $('group-picker-dialog');
+  if (!dlg.open) dlg.showModal();
+}
+
+async function duplicatePlaylistFlow(id) {
+  const pl = state?.playlists?.find((p) => p.id === id);
+  if (!pl) return;
+  const res = await doOp('playlist:duplicate', { id });
+  if (!res?.playlistId) return;
+  const copy = (res.state?.playlists || []).find((p) => p.id === res.playlistId);
+  showToast(`Created “${copy?.name || `${pl.name} (copy)`}”`);
+}
+
+function playlistAsText(pl) {
+  const lines = [`${pl.name} (${pl.items.length} track${pl.items.length === 1 ? '' : 's'})`];
+  pl.items.forEach((item, i) => {
+    const artist = item.artist ? ` — ${item.artist}` : '';
+    const url = item.url ? `\n   ${item.url}` : '';
+    lines.push(`${i + 1}. ${item.title || 'Untitled'}${artist}${url}`);
+  });
+  return lines.join('\n');
+}
+
+async function copyPlaylistFlow(id) {
+  const pl = state?.playlists?.find((p) => p.id === id);
+  if (!pl) return;
+  const text = playlistAsText(pl);
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    copied = true;
+  } catch {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      copied = document.execCommand('copy');
+      ta.remove();
+    } catch {
+      copied = false;
+    }
+  }
+  if (copied) showToast(`Copied “${pl.name}” to clipboard`);
+  else showToast('Could not copy the playlist to the clipboard.', 'error');
 }
 
 // ---------------------------------------------------------------------------
@@ -3749,6 +4391,23 @@ function initSidebarDnD() {
   list.addEventListener('dragover', (ev) => {
     if (!drag) return;
     if (drag.type === 'side-group') {
+      const groups = state?.playlistGroups || [];
+      const groupHead = ev.target.closest('.side-group-head');
+      if (groupHead) {
+        const targetGid = groupHead.dataset.groupId;
+        if (targetGid && targetGid !== drag.id && !groupHasDescendant(groups, drag.id, targetGid)) {
+          ev.preventDefault();
+          try {
+            ev.dataTransfer.dropEffect = 'move';
+          } catch {
+            // ignore
+          }
+          clearDropIndicators(list);
+          groupHead.classList.add('drop-target');
+          return;
+        }
+      }
+      if (!topLevelGroupIds(groups).has(drag.id)) return;
       const groupEl = ev.target.closest('.side-group');
       const itemEl = ev.target.closest('.side-item');
       const targetEl = groupEl || itemEl;
@@ -3799,9 +4458,27 @@ function initSidebarDnD() {
   list.addEventListener('drop', async (ev) => {
     if (!drag) return;
     if (drag.type === 'side-group') {
-      ev.preventDefault();
       const dragId = drag.id;
       const dragFrom = drag.from;
+      const groups = state?.playlistGroups || [];
+      const groupHead = ev.target.closest('.side-group-head');
+      if (groupHead) {
+        const targetGid = groupHead.dataset.groupId;
+        if (!targetGid || targetGid === dragId || groupHasDescendant(groups, dragId, targetGid)) {
+          cleanupDrag(list);
+          return;
+        }
+        ev.preventDefault();
+        cleanupDrag(list);
+        const res = await doOp('group:setParent', { id: dragId, parentId: targetGid });
+        if (res) showToast('Group moved into another group');
+        return;
+      }
+      if (!topLevelGroupIds(groups).has(dragId)) {
+        cleanupDrag(list);
+        return;
+      }
+      ev.preventDefault();
       const groupEl = ev.target.closest('.side-group');
       const itemEl = ev.target.closest('.side-item');
       const targetEl = groupEl || itemEl;
@@ -4289,6 +4966,10 @@ function renderContextMenu(x, y, info, entries) {
   closeContextMenu();
   const items = entries.filter(Boolean);
   if (!items.length) return;
+  // A modal <dialog> puts everything outside it behind the backdrop and makes
+  // it inert, so the menu must live inside the open dialog to be visible and clickable.
+  const host = document.querySelector('dialog[open]') || document.body;
+  if (menu.parentElement !== host) host.appendChild(menu);
   menu.innerHTML =
     (info.title ? `<div class="ctx-head">${esc(info.title)}</div>` : '') +
     items
@@ -4299,12 +4980,22 @@ function renderContextMenu(x, y, info, entries) {
       .join('');
   ctxMenu = { items };
   menu.style.visibility = 'hidden';
+  menu.style.left = '0px';
+  menu.style.top = '0px';
   menu.hidden = false;
+  // UI size uses CSS zoom on <html>. getBoundingClientRect and mouse events use
+  // viewport pixels, but left/top inside the zoomed page are scaled again, so
+  // clamp in viewport pixels and divide by the effective zoom.
+  const cssZoom = Number(menu.currentCSSZoom);
+  const computedZoom = parseFloat(getComputedStyle(document.documentElement).zoom);
+  const zoom = cssZoom > 0 ? cssZoom : Number.isFinite(computedZoom) && computedZoom > 0 ? computedZoom : 1;
   const rect = menu.getBoundingClientRect();
-  const cx = Math.max(8, Math.min(window.innerWidth - rect.width - 8, x));
-  const cy = Math.max(8, Math.min(window.innerHeight - rect.height - 8, y));
-  menu.style.left = `${cx}px`;
-  menu.style.top = `${cy}px`;
+  const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+  const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+  const cx = Math.max(8, Math.min(maxLeft, x));
+  const cy = Math.max(8, Math.min(maxTop, y));
+  menu.style.left = `${cx / zoom}px`;
+  menu.style.top = `${cy / zoom}px`;
   menu.style.visibility = '';
 }
 
@@ -4419,6 +5110,79 @@ function dialogExternalMenuEntries(item, source, index) {
   return menu;
 }
 
+function dialogLocalMenuEntries(entry) {
+  const item = entry?.item;
+  const playlistId = entry?.playlistId || state?.activePlaylistId;
+  if (!item || !playlistId) return [];
+  const livePl = state?.playlists?.find((p) => p.id === playlistId);
+  const liveItem = livePl?.items?.find((i) => i.id === item.id) || item;
+  const menu = [
+    {
+      label: 'Play',
+      icon: 'play',
+      action: async () => {
+        closeSearchDialog();
+        if (state?.activePlaylistId !== playlistId) await doOp('playlist:setActive', { id: playlistId });
+        await doOp('queue:playItem', { playlistId, itemId: liveItem.id });
+      },
+    },
+    { label: 'Play next', icon: 'next', action: () => queuePlayNext(playlistId, liveItem.id) },
+    { label: 'Add to queue', icon: 'queue', action: () => queueAddFrom(playlistId, liveItem.id) },
+    { label: 'Add to playlist', icon: 'plus', action: () => openAddToPlaylist([liveItem], liveItem.title) },
+    {
+      label: liveItem.excludeFromRadio ? 'Include in My radio' : 'Exclude from My radio',
+      icon: 'radio',
+      action: () => setRadioExcluded('item', { playlistId, itemId: liveItem.id }, !liveItem.excludeFromRadio),
+    },
+    { label: 'Priority factor…', icon: 'asterisk', action: () => editItemPriority(playlistId, liveItem.id) },
+  ];
+  if (offlineEligible(liveItem)) {
+    menu.push({
+      label: liveItem.offline ? 'Remove offline copy' : 'Make available offline',
+      icon: liveItem.offline ? 'check' : 'download',
+      action: () => setOfflineCopy(liveItem, !liveItem.offline, playlistId),
+    });
+  }
+  menu.push({ label: 'Export song', icon: 'download', action: () => exportSong(liveItem) });
+  menu.push({
+    label: 'Remove from playlist',
+    icon: 'trash',
+    danger: true,
+    sep: true,
+    action: async () => {
+      await removeTrackFromPlaylist(playlistId, liveItem.id);
+      if ($('search-dialog')?.open && dialogSearch.query) runDialogSearch(dialogSearch.query, true);
+    },
+  });
+  return menu;
+}
+
+function searchRowMenu(row) {
+  if (!row) return null;
+  if (row.dataset.sdKind === 'local') {
+    const entry = dialogSearch.local[Number(row.dataset.sdIndex)];
+    const item = entry?.item;
+    if (!item) return null;
+    return { title: item.title || '', entries: dialogLocalMenuEntries(entry) };
+  }
+  if (row.dataset.sdKind === 'external') {
+    const source = row.dataset.sdSource;
+    const index = Number(row.dataset.sdIndex);
+    const group = (dialogSearch.results || []).find((g) => g.source === source);
+    const item = group?.items?.[index];
+    if (!item) return null;
+    return { title: item.title || '', entries: dialogExternalMenuEntries(item, source, index) };
+  }
+  return null;
+}
+
+function openSearchRowMenu(row, anchor = null, ev = null) {
+  const menu = searchRowMenu(row);
+  if (!menu) return;
+  if (ev) openContextMenu(ev, { title: menu.title }, menu.entries);
+  else if (anchor) openContextMenuFor(anchor, { title: menu.title }, menu.entries);
+}
+
 function playlistMenuEntries(pl) {
   const id = pl.id;
   const radioLabel = pl.excludeFromRadio ? 'Include playlist in My radio' : 'Exclude playlist from My radio';
@@ -4427,6 +5191,8 @@ function playlistMenuEntries(pl) {
     { label: 'Play next', icon: 'next', action: () => queuePlayNext(id, null) },
     { label: 'Add to queue', icon: 'queue', action: () => queueAddFrom(id, null) },
     { label: 'Add to playlist', icon: 'plus', action: () => openAddToPlaylist(pl.items.slice(), pl.name) },
+    { label: 'Duplicate playlist', icon: 'copy', action: () => duplicatePlaylistFlow(id) },
+    { label: 'Copy playlist', icon: 'copy', action: () => copyPlaylistFlow(id) },
     { label: 'Move to group', icon: 'folder', action: () => openGroupPicker(id) },
     { label: radioLabel, icon: 'radio', action: () => setRadioExcluded('playlist', { id }, !pl.excludeFromRadio) },
     { label: 'Priority factor…', icon: 'asterisk', action: () => editPlaylistPriority(id) },
@@ -4443,6 +5209,8 @@ function groupMenuEntries(group) {
   return [
     { label: 'Play group', icon: 'play', action: () => playPlaylistGroup(gid, false) },
     { label: 'Shuffle group', icon: 'shuffle', action: () => playPlaylistGroup(gid, true) },
+    { label: 'New subgroup…', icon: 'plus', action: () => createGroupFlow(null, gid) },
+    { label: 'Move group to…', icon: 'folder', action: () => openGroupPickerForGroup(gid) },
     { label: radioLabel, icon: 'radio', action: () => setRadioExcluded('group', { id: gid }, !group.excludeFromRadio) },
     { label: 'Rename group', icon: 'edit', sep: true, action: () => renameGroupFlow(gid) },
     { label: 'Delete group', icon: 'trash', danger: true, action: () => deleteGroupFlow(gid) },
@@ -4922,6 +5690,29 @@ function bindEvents() {
     closeMoreSheet();
     $('import-file').click();
   });
+  $('more-install').addEventListener('click', async () => {
+    closeMoreSheet();
+    if (!installPrompt) {
+      showToast('Install Veena from your browser menu.', 'error');
+      return;
+    }
+    const prompt = installPrompt;
+    installPrompt = null;
+    try {
+      prompt.prompt();
+      const choice = await prompt.userChoice;
+      if (choice?.outcome === 'accepted') showToast('Veena installed');
+    } catch {
+      showToast('Could not install Veena.', 'error');
+    }
+    const btn = $('more-install');
+    if (btn) btn.hidden = true;
+  });
+  $('more-server').addEventListener('click', () => {
+    closeMoreSheet();
+    openSettingsDialog();
+    setTimeout(() => $('settings-server-section')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 60);
+  });
   $('more-settings').addEventListener('click', () => {
     closeMoreSheet();
     openSettingsDialog();
@@ -4950,7 +5741,7 @@ function bindEvents() {
     applyAppearance(DEFAULT_APPEARANCE);
     saveAppearance();
   });
-  for (const id of ['settings-color1', 'settings-color2', 'settings-ui-size', 'settings-font']) {
+  for (const id of ['settings-color1', 'settings-colorMid', 'settings-color2', 'settings-ui-size', 'settings-font']) {
     $(id).addEventListener('input', () => {
       applySettingsDraft();
       saveAppearance();
@@ -4960,9 +5751,62 @@ function bindEvents() {
       saveAppearance();
     });
   }
+  initColorPickerControls();
+  for (const btn of document.querySelectorAll('.settings-color-btn')) {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const targetId = btn.dataset.colorTarget;
+      if (colorPicker && colorPicker.targetId === targetId) {
+        closeColorPicker();
+        return;
+      }
+      openColorPicker(targetId, btn);
+    });
+  }
+  $('settings-font-btn')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    if ($('settings-font-menu').hidden) openFontMenu();
+    else closeFontMenu();
+  });
+  $('settings-font-menu')?.addEventListener('click', (ev) => {
+    const opt = ev.target.closest('[data-font]');
+    if (!opt) return;
+    syncFontControl(opt.dataset.font);
+    closeFontMenu();
+    applySettingsDraft();
+    saveAppearance();
+  });
+  for (const btn of document.querySelectorAll('#server-mode [data-server-mode]')) {
+    btn.addEventListener('click', async () => {
+      if (btn.dataset.serverMode === 'server') {
+        setServerModeUi('server', true);
+        return;
+      }
+      setServerModeUi('local');
+      if (serverInfo?.enabled) await useLocalServerFromSettings();
+    });
+  }
+  $('settings-server-connect')?.addEventListener('click', connectServerFromSettings);
+  $('settings-server-url')?.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter') return;
+    ev.preventDefault();
+    connectServerFromSettings();
+  });
+  document.addEventListener('pointerdown', (ev) => {
+    if (!colorPicker) return;
+    if (ev.target?.closest?.('#color-picker') || ev.target?.closest?.('.settings-color-btn')) return;
+    closeColorPicker();
+  }, true);
+  document.addEventListener('click', (ev) => {
+    if ($('settings-font-menu')?.hidden) return;
+    if (ev.target?.closest?.('#font-select')) return;
+    closeFontMenu();
+  });
   const settingsDialog = $('settings-dialog');
   settingsDialog.addEventListener('cancel', (ev) => {
     ev.preventDefault();
+    if (closeColorPicker()) return;
+    if (closeFontMenu()) return;
     closeSettingsDialog();
   });
   settingsDialog.addEventListener('click', (ev) => {
@@ -5013,9 +5857,15 @@ function bindEvents() {
   });
   $('btn-search-dialog-more').addEventListener('click', loadMoreDialogResults);
   $('search-dialog-results').addEventListener('click', (ev) => {
+    const moreBtn = ev.target.closest('[data-action="sd-more"]');
     const addBtn = ev.target.closest('[data-action="sd-add"]');
     const row = ev.target.closest('.sd-row');
     if (!row) return;
+    if (moreBtn) {
+      ev.stopPropagation();
+      openSearchRowMenu(row, moreBtn);
+      return;
+    }
     if (row.dataset.sdKind === 'local') {
       if (!addBtn) playDialogLocal(Number(row.dataset.sdIndex));
       return;
@@ -5036,13 +5886,8 @@ function bindEvents() {
   });
   $('search-dialog-results').addEventListener('contextmenu', (ev) => {
     const row = ev.target.closest('.sd-row');
-    if (!row || row.dataset.sdKind !== 'external') return;
-    const source = row.dataset.sdSource;
-    const index = Number(row.dataset.sdIndex);
-    const group = (dialogSearch.results || []).find((g) => g.source === source);
-    const item = group?.items?.[index];
-    if (!item) return;
-    openContextMenu(ev, { title: item.title || '' }, dialogExternalMenuEntries(item, source, index));
+    if (!row) return;
+    openSearchRowMenu(row, null, ev);
   });
 
   $('track-list').addEventListener('click', (ev) => {
@@ -5220,7 +6065,16 @@ function bindEvents() {
   // Move-to-group picker
   $('group-picker-list').addEventListener('click', async (ev) => {
     const btn = ev.target.closest('[data-group-id]');
-    if (!btn || !groupPickerPlaylistId) return;
+    if (!btn) return;
+    if (groupPickerGroupId) {
+      const groupId = groupPickerGroupId;
+      const parentId = btn.dataset.groupId || null;
+      closeGroupPicker();
+      const res = await doOp('group:setParent', { id: groupId, parentId });
+      if (res) showToast(parentId ? 'Group moved into another group' : 'Group moved to top level');
+      return;
+    }
+    if (!groupPickerPlaylistId) return;
     const playlistId = groupPickerPlaylistId;
     const groupId = btn.dataset.groupId || null;
     closeGroupPicker();
@@ -5228,8 +6082,9 @@ function bindEvents() {
   });
   $('group-picker-new').addEventListener('click', () => {
     const playlistId = groupPickerPlaylistId;
+    if (!playlistId) return;
     closeGroupPicker();
-    if (playlistId) createGroupFlow(playlistId);
+    createGroupFlow(playlistId);
   });
   $('group-picker-cancel').addEventListener('click', closeGroupPicker);
   const groupPickerDlg = $('group-picker-dialog');

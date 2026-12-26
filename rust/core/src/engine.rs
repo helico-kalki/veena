@@ -193,6 +193,46 @@ impl Engine {
         }
         self.state.playlist_groups = cleaned_groups;
         let valid_groups: HashSet<String> = self.state.playlist_groups.iter().map(|g| g.id.clone()).collect();
+        for group in &mut self.state.playlist_groups {
+            if let Some(parent) = &group.parent_id {
+                if parent == &group.id || !valid_groups.contains(parent) {
+                    group.parent_id = None;
+                }
+            }
+        }
+        // Break any parent cycles left by edited or imported data.
+        loop {
+            let mut changed = false;
+            let group_ids_snapshot: Vec<String> = self
+                .state
+                .playlist_groups
+                .iter()
+                .map(|g| g.id.clone())
+                .collect();
+            for gid in group_ids_snapshot {
+                let mut seen: HashSet<String> = HashSet::new();
+                let mut cur = gid;
+                while let Some(next) = self
+                    .state
+                    .playlist_groups
+                    .iter()
+                    .find(|g| g.id == cur)
+                    .and_then(|g| g.parent_id.clone())
+                {
+                    if !seen.insert(cur.clone()) {
+                        if let Some(g) = self.state.playlist_groups.iter_mut().find(|g| g.id == cur) {
+                            g.parent_id = None;
+                            changed = true;
+                        }
+                        break;
+                    }
+                    cur = next;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
         for pl in &mut self.state.playlists {
             if pl.group_id.as_deref().map(|g| !valid_groups.contains(g)).unwrap_or(false) {
                 pl.group_id = None;
@@ -219,6 +259,9 @@ impl Engine {
         }
         if normalize_hex_color(&self.state.settings.gradient_color_1).is_none() {
             self.state.settings.gradient_color_1 = "#ff9a3d".to_string();
+        }
+        if normalize_hex_color(&self.state.settings.gradient_color_mid).is_none() {
+            self.state.settings.gradient_color_mid = "#ff3d8b".to_string();
         }
         if normalize_hex_color(&self.state.settings.gradient_color_2).is_none() {
             self.state.settings.gradient_color_2 = "#7b5cff".to_string();
@@ -326,32 +369,41 @@ impl Engine {
             .filter(|p| p.group_id.as_ref().map(|g| group_ids.contains(g)).unwrap_or(false))
             .map(|p| p.id.clone())
             .collect();
-        let mut valid_tokens: HashSet<String> = self
+        // Only top-level groups appear in the shared sidebar order. Nested
+        // groups are rendered inside their parent group instead.
+        let top_level_groups: HashSet<String> = self
             .state
             .playlist_groups
             .iter()
-            .map(|g| format!("group:{}", g.id))
+            .filter(|g| {
+                g.parent_id
+                    .as_ref()
+                    .map(|p| p == &g.id || !group_ids.contains(p))
+                    .unwrap_or(true)
+            })
+            .map(|g| g.id.clone())
             .collect();
         let mut default_order: Vec<String> = Vec::new();
+        let mut seen_default: HashSet<String> = HashSet::new();
         for pl in &self.state.playlists {
             if !grouped.contains(&pl.id) {
                 let token = format!("playlist:{}", pl.id);
-                if valid_tokens.insert(token.clone()) {
+                if seen_default.insert(token.clone()) {
                     default_order.push(token);
                 }
             }
         }
         for group in &self.state.playlist_groups {
-            let token = format!("group:{}", group.id);
-            if valid_tokens.insert(token.clone()) {
-                default_order.push(token);
+            if top_level_groups.contains(&group.id) {
+                let token = format!("group:{}", group.id);
+                if seen_default.insert(token.clone()) {
+                    default_order.push(token);
+                }
             }
         }
-        let valid_tokens: HashSet<String> = self
-            .state
-            .playlist_groups
+        let valid_tokens: HashSet<String> = top_level_groups
             .iter()
-            .map(|g| format!("group:{}", g.id))
+            .map(|g| format!("group:{}", g))
             .chain(
                 self.state
                     .playlists
@@ -376,15 +428,65 @@ impl Engine {
         self.state.settings.sidebar_order = order;
     }
 
-    /// Keys excluded from "My radio" by track, playlist or group flags.
-    fn radio_excluded_keys(&self) -> HashSet<String> {
-        let excluded_groups: HashSet<String> = self
+    /// All group ids inside a group, including the group itself.
+    fn group_subtree_ids(&self, root: &str) -> HashSet<String> {
+        let mut out: HashSet<String> = HashSet::new();
+        if !self.group_exists(root) {
+            return out;
+        }
+        out.insert(root.to_string());
+        loop {
+            let mut added = false;
+            for group in &self.state.playlist_groups {
+                if out.contains(&group.id) {
+                    continue;
+                }
+                if let Some(parent) = &group.parent_id {
+                    if out.contains(parent) {
+                        out.insert(group.id.clone());
+                        added = true;
+                    }
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Group ids excluded from "My radio", including subgroups of excluded groups.
+    fn radio_excluded_group_ids(&self) -> HashSet<String> {
+        let mut out: HashSet<String> = self
             .state
             .playlist_groups
             .iter()
             .filter(|g| g.exclude_from_radio)
             .map(|g| g.id.clone())
             .collect();
+        loop {
+            let mut added = false;
+            for group in &self.state.playlist_groups {
+                if out.contains(&group.id) {
+                    continue;
+                }
+                if let Some(parent) = &group.parent_id {
+                    if out.contains(parent) {
+                        out.insert(group.id.clone());
+                        added = true;
+                    }
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Keys excluded from "My radio" by track, playlist or group flags.
+    fn radio_excluded_keys(&self) -> HashSet<String> {
+        let excluded_groups = self.radio_excluded_group_ids();
         let mut out = HashSet::new();
         for pl in &self.state.playlists {
             let group_excluded = pl
@@ -692,13 +794,23 @@ impl Engine {
         }
         let name = self.unique_group_name(&desired, None);
         let id = self.new_id("grp");
+        let parent_id = clean_opt(str_field(data, "parentId"));
+        if let Some(pid) = &parent_id {
+            if !self.group_exists(pid) {
+                return Err("Parent group not found".into());
+            }
+        }
         self.state.playlist_groups.push(PlaylistGroup {
             id: id.clone(),
             name: name.clone(),
+            parent_id: parent_id.clone(),
             exclude_from_radio: false,
             created_at: now,
         });
-        self.state.settings.sidebar_order.push(format!("group:{}", id));
+        if parent_id.is_none() {
+            self.state.settings.sidebar_order.push(format!("group:{}", id));
+        }
+        self.normalize_sidebar_order();
         let mut out = json_state(&self.state);
         out["groupId"] = json!(id);
         out["name"] = json!(name);
@@ -721,15 +833,53 @@ impl Engine {
 
     pub fn delete_group(&mut self, data: &Value) -> Result<Value, String> {
         let id = str_field(data, "id").unwrap_or("").to_string();
+        let parent_of_deleted = self
+            .state
+            .playlist_groups
+            .iter()
+            .find(|g| g.id == id)
+            .and_then(|g| g.parent_id.clone())
+            .filter(|p| self.state.playlist_groups.iter().any(|g| &g.id == p && g.id != id));
         let before = self.state.playlist_groups.len();
         self.state.playlist_groups.retain(|g| g.id != id);
         if self.state.playlist_groups.len() == before {
             return Err("Group not found".into());
         }
+        // Subgroups stay in the library and move up to the deleted group's parent.
+        for group in &mut self.state.playlist_groups {
+            if group.parent_id.as_deref() == Some(id.as_str()) {
+                group.parent_id = parent_of_deleted.clone();
+            }
+        }
         for pl in &mut self.state.playlists {
             if pl.group_id.as_deref() == Some(id.as_str()) {
                 pl.group_id = None;
             }
+        }
+        self.normalize_sidebar_order();
+        Ok(json_state(&self.state))
+    }
+
+    /// Nest a group inside another group, or move it back to the top level.
+    pub fn set_group_parent(&mut self, data: &Value) -> Result<Value, String> {
+        let id = str_field(data, "id").unwrap_or("").to_string();
+        let parent_id = clean_opt(str_field(data, "parentId"));
+        if !self.group_exists(&id) {
+            return Err("Group not found".into());
+        }
+        if let Some(pid) = &parent_id {
+            if !self.group_exists(pid) {
+                return Err("Parent group not found".into());
+            }
+            if pid == &id {
+                return Err("A group cannot be inside itself".into());
+            }
+            if self.group_subtree_ids(&id).contains(pid) {
+                return Err("A group cannot be inside one of its own subgroups".into());
+            }
+        }
+        if let Some(group) = self.state.playlist_groups.iter_mut().find(|g| g.id == id) {
+            group.parent_id = parent_id;
         }
         self.normalize_sidebar_order();
         Ok(json_state(&self.state))
@@ -845,10 +995,11 @@ impl Engine {
         if !self.group_exists(&group_id) {
             return Err("Group not found".into());
         }
+        let subtree = self.group_subtree_ids(&group_id);
         let mut entries: Vec<QueueEntry> = Vec::new();
         let mut weights: HashMap<(String, String), f64> = HashMap::new();
         for pl in &self.state.playlists {
-            if pl.group_id.as_deref() != Some(group_id.as_str()) {
+            if !pl.group_id.as_deref().map(|g| subtree.contains(g)).unwrap_or(false) {
                 continue;
             }
             let pl_weight = normalized_priority(pl.priority_factor);
@@ -893,6 +1044,52 @@ impl Engine {
         self.remember_current();
         let mut out = json_state(&self.state);
         out["count"] = json!(count);
+        Ok(out)
+    }
+
+    /// Create an independent copy of a playlist with fresh item ids.
+    pub fn duplicate_playlist(&mut self, data: &Value) -> Result<Value, String> {
+        let id = str_field(data, "id").unwrap_or("");
+        let now = timestamp(data);
+        let Some(source) = self.state.playlist(id).cloned() else {
+            return Err("Playlist not found".into());
+        };
+        let desired = clean_text(str_field(data, "name").unwrap_or(""));
+        let base = if desired.is_empty() {
+            format!("{} (copy)", source.name)
+        } else {
+            desired
+        };
+        let name = self.unique_playlist_name(&base, None);
+        let new_id = self.new_id("pl");
+        let mut items = Vec::with_capacity(source.items.len());
+        for item in &source.items {
+            let mut copy = item.clone();
+            copy.id = self.new_id("it");
+            copy.offline = false;
+            items.push(copy);
+        }
+        let copy = Playlist {
+            id: new_id.clone(),
+            name,
+            description: source.description.clone(),
+            thumbnail: source.thumbnail.clone(),
+            source: source.source.clone(),
+            source_url: source.source_url.clone(),
+            group_id: source.group_id.clone(),
+            priority_factor: source.priority_factor,
+            exclude_from_radio: source.exclude_from_radio,
+            created_at: now,
+            updated_at: now,
+            items,
+        };
+        self.state.playlists.push(copy);
+        if self.state.active_playlist_id.is_none() {
+            self.state.active_playlist_id = Some(new_id.clone());
+        }
+        self.normalize_sidebar_order();
+        let mut out = json_state(&self.state);
+        out["playlistId"] = json!(new_id);
         Ok(out)
     }
 
@@ -1075,6 +1272,7 @@ impl Engine {
                     self.state.playlist_groups.push(PlaylistGroup {
                         id: id.clone(),
                         name: unique,
+                        parent_id: None,
                         exclude_from_radio: imp_group.exclude_from_radio,
                         created_at: if imp_group.created_at > 0 { imp_group.created_at } else { now },
                     });
@@ -1082,6 +1280,24 @@ impl Engine {
                 }
             };
             group_map.insert(imp_group.id.clone(), gid);
+        }
+        // Link imported subgroup parents after every group exists.
+        for imp_group in &imported.playlist_groups {
+            let Some(parent_key) = imp_group.parent_id.as_ref() else {
+                continue;
+            };
+            let Some(gid) = group_map.get(&imp_group.id) else {
+                continue;
+            };
+            let Some(parent_gid) = group_map.get(parent_key) else {
+                continue;
+            };
+            if gid == parent_gid {
+                continue;
+            }
+            if let Some(group) = self.state.playlist_groups.iter_mut().find(|g| &g.id == gid) {
+                group.parent_id = Some(parent_gid.clone());
+            }
         }
 
         for imp_pl in imported.playlists {
@@ -2384,6 +2600,11 @@ impl Engine {
                 self.state.settings.gradient_color_1 = color;
             }
         }
+        if let Some(v) = data.get("gradientColorMid").and_then(Value::as_str) {
+            if let Some(color) = normalize_hex_color(v) {
+                self.state.settings.gradient_color_mid = color;
+            }
+        }
         if let Some(v) = data.get("gradientColor2").and_then(Value::as_str) {
             if let Some(color) = normalize_hex_color(v) {
                 self.state.settings.gradient_color_2 = color;
@@ -2664,16 +2885,12 @@ impl Engine {
         }
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
+        let excluded_groups = self.radio_excluded_group_ids();
         for pl in &self.state.playlists {
             let group_excluded = pl
                 .group_id
                 .as_ref()
-                .map(|gid| {
-                    self.state
-                        .playlist_groups
-                        .iter()
-                        .any(|g| &g.id == gid && g.exclude_from_radio)
-                })
+                .map(|gid| excluded_groups.contains(gid))
                 .unwrap_or(false);
             if pl.exclude_from_radio || group_excluded {
                 continue;
@@ -2836,13 +3053,7 @@ impl Engine {
                 add_seed(&rec.title, &rec.artist, rec.album.as_deref().unwrap_or(""), &rec.source, 0.5 + (*plays as f64).sqrt());
             }
             if hist.is_empty() {
-                let excluded_groups: HashSet<String> = self
-                    .state
-                    .playlist_groups
-                    .iter()
-                    .filter(|g| g.exclude_from_radio)
-                    .map(|g| g.id.clone())
-                    .collect();
+                let excluded_groups = self.radio_excluded_group_ids();
                 for pl in &self.state.playlists {
                     let group_excluded = pl
                         .group_id
@@ -2870,13 +3081,7 @@ impl Engine {
         }
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
-        let excluded_groups: HashSet<String> = self
-            .state
-            .playlist_groups
-            .iter()
-            .filter(|g| g.exclude_from_radio)
-            .map(|g| g.id.clone())
-            .collect();
+        let excluded_groups = self.radio_excluded_group_ids();
         for pl in &self.state.playlists {
             let group_excluded = pl
                 .group_id

@@ -1,5 +1,7 @@
 import { LOGO_SVG, icon, esc, coreCall, openPlayer, applyAppearance } from './ui-shared.js';
 
+if (globalThis.browser && !globalThis.chrome) globalThis.chrome = globalThis.browser;
+
 const $ = (id) => document.getElementById(id);
 
 const SOURCE_COLORS = {

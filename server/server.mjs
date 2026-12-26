@@ -20,6 +20,7 @@ const MIME = {
   '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.wasm': 'application/wasm',
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8',
@@ -44,6 +45,7 @@ const EXACT_FILES = new Map([
   ['/recap.css', 'recap.css'],
   ['/core.wasm', 'core.wasm'],
   ['/core_glue.js', 'core_glue.js'],
+  ['/manifest.webmanifest', 'manifest.webmanifest'],
   // The extension's shared helpers (icons, formatting), without the chrome.* calls.
   ['/shared-ui.js', 'ui-shared.js'],
 ]);
@@ -158,6 +160,10 @@ async function serveFile(req, res, filePath) {
 async function serveStatic(req, res, pathname) {
   if (pathname === '/ui-shared.js') {
     await serveFile(req, res, path.join(webDir, 'ui-shared.js'));
+    return;
+  }
+  if (pathname === '/sw.js') {
+    await serveFile(req, res, path.join(webDir, 'sw.js'));
     return;
   }
   if (pathname === '/favicon.ico') {

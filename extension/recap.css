@@ -7,7 +7,7 @@
   --glass-2: rgba(255, 255, 255, 0.09);
   --border: rgba(255, 255, 255, 0.1);
   --border-2: rgba(255, 255, 255, 0.18);
-  --grad: linear-gradient(100deg, var(--grad-1) 0%, var(--grad-2) 100%);
+  --grad: linear-gradient(100deg, var(--grad-1) 0%, var(--grad-mid, #ff3d8b) 48%, var(--grad-2) 100%);
   --font: "Geist", "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Inter", "Helvetica Neue", Arial, sans-serif;
 }
 

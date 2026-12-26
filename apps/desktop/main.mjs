@@ -1,10 +1,12 @@
 // Veena desktop app: starts the local Veena website server and opens it in a
-// native window. Works on Windows and Linux with the same code.
+// native window. Works on Windows, Linux and macOS with the same code.
 import { app, BrowserWindow, Menu, dialog, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+if (process.platform === 'darwin') app.setName('Veena');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -103,41 +105,75 @@ function createWindow() {
 }
 
 function buildMenu() {
-  const template = [
+  const isMac = process.platform === 'darwin';
+  const openItems = [
     {
-      label: 'Veena',
-      submenu: [
-        {
-          label: 'Open in Browser',
-          click: () => {
-            if (serverUrl) shell.openExternal(serverUrl);
-          },
-        },
-        {
-          label: 'Open Data Folder',
-          click: () => {
-            shell.openPath(path.join(app.getPath('userData'), 'data'));
-          },
-        },
-        { type: 'separator' },
-        { role: 'quit', label: 'Quit Veena' },
-      ],
+      label: 'Open in Browser',
+      click: () => {
+        if (serverUrl) shell.openExternal(serverUrl);
+      },
     },
     {
-      label: 'View',
-      submenu: [
-        { role: 'reload' },
-        { role: 'forceReload' },
-        { role: 'toggleDevTools' },
-        { type: 'separator' },
-        { role: 'resetZoom' },
-        { role: 'zoomIn' },
-        { role: 'zoomOut' },
-        { type: 'separator' },
-        { role: 'togglefullscreen' },
-      ],
+      label: 'Open Data Folder',
+      click: () => {
+        shell.openPath(path.join(app.getPath('userData'), 'data'));
+      },
     },
   ];
+  const appMenu = isMac
+    ? {
+        label: app.name,
+        submenu: [
+          { role: 'about', label: 'About Veena' },
+          { type: 'separator' },
+          ...openItems,
+          { type: 'separator' },
+          { role: 'hide', label: 'Hide Veena' },
+          { role: 'hideOthers' },
+          { role: 'unhide' },
+          { type: 'separator' },
+          { role: 'quit', label: 'Quit Veena' },
+        ],
+      }
+    : {
+        label: 'Veena',
+        submenu: [...openItems, { type: 'separator' }, { role: 'quit', label: 'Quit Veena' }],
+      };
+  const template = [appMenu];
+  if (isMac) {
+    template.push({
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'selectAll' },
+      ],
+    });
+  }
+  template.push({
+    label: 'View',
+    submenu: [
+      { role: 'reload' },
+      { role: 'forceReload' },
+      { role: 'toggleDevTools' },
+      { type: 'separator' },
+      { role: 'resetZoom' },
+      { role: 'zoomIn' },
+      { role: 'zoomOut' },
+      { type: 'separator' },
+      { role: 'togglefullscreen' },
+    ],
+  });
+  if (isMac) {
+    template.push({
+      label: 'Window',
+      submenu: [{ role: 'minimize' }, { role: 'zoom' }, { type: 'separator' }, { role: 'front' }],
+    });
+  }
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 

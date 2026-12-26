@@ -2,20 +2,23 @@
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="@drawable/bg_widget_card"
-    android:padding="4dp">
+    android:layout_height="match_parent">
+
+    <ImageView
+        android:id="@+id/widget_card_bg"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@null"
+        android:importantForAccessibility="no"
+        android:scaleType="fitXY" />
 
     <ImageView
         android:id="@+id/widget_art"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@drawable/bg_widget_art"
-        android:clipToOutline="true"
+        android:layout_margin="4dp"
         android:contentDescription="Cover"
-        android:padding="12dp"
-        android:scaleType="centerCrop"
-        android:src="@drawable/ic_music_note" />
+        android:scaleType="fitXY" />
 
     <ImageView
         android:id="@+id/widget_play"
@@ -23,9 +26,7 @@
         android:layout_height="20dp"
         android:layout_gravity="bottom|end"
         android:layout_margin="3dp"
-        android:background="@drawable/bg_widget_play"
         android:contentDescription="Play"
         android:elevation="2dp"
-        android:padding="5dp"
-        android:src="@drawable/ic_play" />
+        android:scaleType="fitXY" />
 </FrameLayout>

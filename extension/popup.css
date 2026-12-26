@@ -12,7 +12,7 @@
   --violet: #8b6bff;
   --green: #34d399;
   --danger: #ff6b6b;
-  --grad: linear-gradient(135deg, var(--grad-1) 0%, var(--grad-2) 100%);
+  --grad: linear-gradient(135deg, var(--grad-1) 0%, var(--grad-mid, #ff3d8b) 48%, var(--grad-2) 100%);
   --font: "Geist", "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Inter", "Helvetica Neue", Arial, sans-serif;
 }
 

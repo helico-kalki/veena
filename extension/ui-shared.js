@@ -1,4 +1,6 @@
 // Shared UI helpers and inline SVG icons for the popup and player pages.
+// Firefox and Safari expose the Promise-based browser namespace.
+if (globalThis.browser && !globalThis.chrome) globalThis.chrome = globalThis.browser;
 
 export const LOGO_SVG = `<svg viewBox="0 0 128 128" aria-hidden="true">
   <defs>
@@ -56,11 +58,13 @@ const ICON_PATHS = {
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
   folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
   radio: '<circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/><path d="M7.76 16.24a6 6 0 0 1 0-8.48"/><path d="M16.24 7.76a6 6 0 0 1 0 8.48"/><path d="M4.93 19.07a10 10 0 0 1 0-14.14"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>',
+  server: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><line x1="7" y1="7.5" x2="7.01" y2="7.5"/><line x1="7" y1="16.5" x2="7.01" y2="16.5"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
 };
 
 export const DEFAULT_APPEARANCE = Object.freeze({
   gradientColor1: '#ff9a3d',
+  gradientColorMid: '#ff3d8b',
   gradientColor2: '#7b5cff',
   uiSize: 100,
   font: 'geist',
@@ -95,6 +99,7 @@ export function normalizeAppearance(settings = {}) {
   const font = Object.prototype.hasOwnProperty.call(UI_FONTS, settings.font) ? settings.font : DEFAULT_APPEARANCE.font;
   return {
     gradientColor1: normalizeHexColor(settings.gradientColor1, DEFAULT_APPEARANCE.gradientColor1),
+    gradientColorMid: normalizeHexColor(settings.gradientColorMid, DEFAULT_APPEARANCE.gradientColorMid),
     gradientColor2: normalizeHexColor(settings.gradientColor2, DEFAULT_APPEARANCE.gradientColor2),
     uiSize,
     font,
@@ -105,6 +110,7 @@ export function applyAppearance(settings = {}) {
   const next = normalizeAppearance(settings);
   const root = document.documentElement;
   root.style.setProperty('--grad-1', next.gradientColor1);
+  root.style.setProperty('--grad-mid', next.gradientColorMid);
   root.style.setProperty('--grad-2', next.gradientColor2);
   root.style.setProperty('--ui-scale', String(next.uiSize / 100));
   root.style.setProperty('--font', UI_FONTS[next.font].family);
@@ -189,6 +195,36 @@ export function openPlayer() {
 
 export function openRecap() {
   return chrome.runtime.sendMessage({ type: 'recap:open' });
+}
+
+// Server settings: Veena works locally without a server. A server is optional
+// and lets several devices share one library.
+export async function getServerInfo() {
+  const res = await chrome.runtime.sendMessage({ type: 'server:get' });
+  if (res?.error) throw new Error(res.error);
+  return {
+    platform: 'extension',
+    canChange: true,
+    localAvailable: true,
+    enabled: Boolean(res?.enabled),
+    url: res?.url || '',
+  };
+}
+
+export async function testServer(url) {
+  const res = await chrome.runtime.sendMessage({ type: 'server:test', url });
+  if (res?.error) throw new Error(res.error);
+  return res;
+}
+
+export async function saveServerConfig(config = {}) {
+  const res = await chrome.runtime.sendMessage({
+    type: 'server:set',
+    enabled: Boolean(config.enabled),
+    url: config.url || '',
+  });
+  if (res?.error) throw new Error(res.error);
+  return res;
 }
 
 export function debounce(fn, ms) {

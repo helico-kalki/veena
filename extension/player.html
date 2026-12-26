@@ -4,6 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Veena — Player</title>
+  <meta name="theme-color" content="#0a0812">
+  <meta name="application-name" content="Veena">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Veena">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" href="icons/icon32.png">
+  <link rel="apple-touch-icon" href="icons/icon180.png">
   <link rel="stylesheet" href="theme.css">
   <link rel="stylesheet" href="player.css">
   <link rel="stylesheet" href="player-bar.css">
@@ -329,6 +337,20 @@
           <span class="more-item-sub">Load playlists and songs from a file</span>
         </span>
       </button>
+      <button class="more-item" id="more-install" type="button" hidden>
+        <span class="more-item-ico" id="more-install-icon"></span>
+        <span class="more-item-text">
+          <span class="more-item-title">Install Veena</span>
+          <span class="more-item-sub">Install as an app on this device</span>
+        </span>
+      </button>
+      <button class="more-item" id="more-server" type="button">
+        <span class="more-item-ico" id="more-server-icon"></span>
+        <span class="more-item-text">
+          <span class="more-item-title">Server settings</span>
+          <span class="more-item-sub">Local mode or connect to a server</span>
+        </span>
+      </button>
       <button class="more-item" id="more-settings" type="button">
         <span class="more-item-ico" id="more-settings-icon"></span>
         <span class="more-item-text">
@@ -340,44 +362,150 @@
   </dialog>
 
   <dialog id="settings-dialog" class="dialog settings-dialog" aria-labelledby="settings-title">
+    <div class="settings-glow" aria-hidden="true"></div>
     <div class="settings-head">
-      <h3 id="settings-title">Settings</h3>
+      <div class="settings-head-title">
+        <span class="settings-head-icon" id="settings-head-icon"></span>
+        <div class="settings-head-text">
+          <span class="settings-eyebrow">Appearance</span>
+          <h3 id="settings-title">Settings</h3>
+        </div>
+      </div>
       <button class="iconbtn settings-close" id="settings-close" type="button" title="Close" aria-label="Close"></button>
     </div>
     <div class="settings-body">
-      <section class="settings-section">
-        <span class="settings-label">Gradient colors</span>
-        <div class="settings-colors">
-          <label class="settings-color" for="settings-color1">
-            <span>Color 1</span>
-            <input id="settings-color1" type="color" value="#ff9a3d">
-          </label>
-          <label class="settings-color" for="settings-color2">
-            <span>Color 2</span>
-            <input id="settings-color2" type="color" value="#7b5cff">
-          </label>
+      <section class="settings-section settings-section-colors">
+        <div class="settings-section-head">
+          <span class="settings-label">Gradient colors</span>
+          <span class="settings-hint">Logo colors by default</span>
         </div>
-        <div class="settings-preview" aria-hidden="true"></div>
+        <div class="settings-colors">
+          <div class="settings-color-item">
+            <button type="button" class="settings-color-btn" data-color-target="settings-color1" title="Edit color 1" aria-haspopup="dialog">
+              <span class="settings-color-chip" data-color-chip="settings-color1"></span>
+              <span class="settings-color-text">
+                <span class="settings-color-name">Color 1</span>
+                <span class="settings-color-hex" data-color-hex="settings-color1">#ff9a3d</span>
+              </span>
+            </button>
+            <input type="hidden" id="settings-color1" value="#ff9a3d">
+          </div>
+          <div class="settings-color-item">
+            <button type="button" class="settings-color-btn" data-color-target="settings-colorMid" title="Edit color 2" aria-haspopup="dialog">
+              <span class="settings-color-chip" data-color-chip="settings-colorMid"></span>
+              <span class="settings-color-text">
+                <span class="settings-color-name">Color 2</span>
+                <span class="settings-color-hex" data-color-hex="settings-colorMid">#ff3d8b</span>
+              </span>
+            </button>
+            <input type="hidden" id="settings-colorMid" value="#ff3d8b">
+          </div>
+          <div class="settings-color-item">
+            <button type="button" class="settings-color-btn" data-color-target="settings-color2" title="Edit color 3" aria-haspopup="dialog">
+              <span class="settings-color-chip" data-color-chip="settings-color2"></span>
+              <span class="settings-color-text">
+                <span class="settings-color-name">Color 3</span>
+                <span class="settings-color-hex" data-color-hex="settings-color2">#7b5cff</span>
+              </span>
+            </button>
+            <input type="hidden" id="settings-color2" value="#7b5cff">
+          </div>
+        </div>
+        <div class="settings-preview" id="settings-preview" aria-hidden="true"></div>
       </section>
       <section class="settings-section">
-        <label class="settings-label" for="settings-ui-size">UI size</label>
+        <div class="settings-section-head">
+          <label class="settings-label" for="settings-ui-size">UI size</label>
+          <span class="settings-hint">Scale of the interface</span>
+        </div>
         <div class="settings-size-row">
-          <input id="settings-ui-size" type="range" min="85" max="125" step="5" value="100">
+          <span class="settings-size-end" aria-hidden="true">A</span>
+          <input id="settings-ui-size" type="range" min="85" max="125" step="5" value="100" aria-label="UI size">
+          <span class="settings-size-end big" aria-hidden="true">A</span>
           <span class="settings-size-value" id="settings-ui-size-value">100%</span>
         </div>
       </section>
       <section class="settings-section">
-        <label class="settings-label" for="settings-font">Font</label>
-        <select id="settings-font">
-          <option value="geist">Geist</option>
-          <option value="martian-mono">Martian Mono</option>
-          <option value="roboto">Roboto</option>
-          <option value="host-grotesk">Host Grotesk</option>
-        </select>
+        <div class="settings-section-head">
+          <span class="settings-label" id="settings-font-label">Font</span>
+          <span class="settings-hint">Interface typeface</span>
+        </div>
+        <div class="font-select" id="font-select">
+          <button type="button" class="font-btn" id="settings-font-btn" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="settings-font-label settings-font-value">
+            <span class="font-btn-value" id="settings-font-value">Geist</span>
+            <span class="font-btn-caret" id="settings-font-caret"></span>
+          </button>
+          <div class="font-menu" id="settings-font-menu" role="listbox" aria-labelledby="settings-font-label" hidden>
+            <button type="button" class="font-option" role="option" data-font="geist" aria-selected="true">
+              <span class="font-option-sample" style="font-family: &quot;Geist&quot;, &quot;Segoe UI&quot;, system-ui, sans-serif">Aa</span>
+              <span class="font-option-name" style="font-family: &quot;Geist&quot;, &quot;Segoe UI&quot;, system-ui, sans-serif">Geist</span>
+            </button>
+            <button type="button" class="font-option" role="option" data-font="martian-mono" aria-selected="false">
+              <span class="font-option-sample" style="font-family: &quot;Martian Mono&quot;, &quot;Geist&quot;, monospace">Aa</span>
+              <span class="font-option-name" style="font-family: &quot;Martian Mono&quot;, &quot;Geist&quot;, monospace">Martian Mono</span>
+            </button>
+            <button type="button" class="font-option" role="option" data-font="roboto" aria-selected="false">
+              <span class="font-option-sample" style="font-family: &quot;Roboto&quot;, &quot;Geist&quot;, sans-serif">Aa</span>
+              <span class="font-option-name" style="font-family: &quot;Roboto&quot;, &quot;Geist&quot;, sans-serif">Roboto</span>
+            </button>
+            <button type="button" class="font-option" role="option" data-font="host-grotesk" aria-selected="false">
+              <span class="font-option-sample" style="font-family: &quot;Host Grotesk&quot;, &quot;Geist&quot;, sans-serif">Aa</span>
+              <span class="font-option-name" style="font-family: &quot;Host Grotesk&quot;, &quot;Geist&quot;, sans-serif">Host Grotesk</span>
+            </button>
+          </div>
+          <input type="hidden" id="settings-font" value="geist">
+        </div>
+      </section>
+      <section class="settings-section settings-section-server" id="settings-server-section">
+        <div class="settings-section-head">
+          <span class="settings-label">Server</span>
+          <span class="settings-hint" id="settings-server-hint">Optional — no server needed</span>
+        </div>
+        <div class="server-mode" id="server-mode" role="group" aria-label="Server mode">
+          <button type="button" class="server-mode-btn" data-server-mode="local" aria-pressed="true">Local only</button>
+          <button type="button" class="server-mode-btn" data-server-mode="server" aria-pressed="false">Server</button>
+        </div>
+        <div class="server-url-row" id="server-url-row" hidden>
+          <input id="settings-server-url" type="url" placeholder="https://veena.example.ts.net" autocomplete="off" spellcheck="false" aria-label="Server URL">
+          <button type="button" class="btn primary small" id="settings-server-connect">Connect</button>
+        </div>
+        <p class="server-note" id="settings-server-status">You do not need a server. Veena runs locally in this browser. Connect a server to share your library between devices.</p>
       </section>
     </div>
-    <div class="dialog-actions">
-      <button type="button" class="btn ghost" id="settings-reset">Reset</button>
+    <div id="color-picker" class="color-picker" role="dialog" aria-label="Choose color" hidden>
+      <div class="cp-head">
+        <div class="cp-head-text">
+          <span class="cp-title" id="color-picker-title">Color 1</span>
+          <span class="cp-sub">Drag to pick a shade</span>
+        </div>
+        <span class="cp-compare" aria-hidden="true">
+          <span class="cp-compare-half cp-compare-prev" id="color-picker-prev"></span>
+          <span class="cp-compare-half cp-compare-cur" id="color-picker-cur"></span>
+        </span>
+      </div>
+      <div class="cp-sv" id="color-picker-sv" role="slider" tabindex="0" aria-label="Saturation and brightness" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div class="cp-sv-white"></div>
+        <div class="cp-sv-black"></div>
+        <div class="cp-sv-thumb" id="color-picker-sv-thumb"></div>
+      </div>
+      <div class="cp-hue" id="color-picker-hue" role="slider" tabindex="0" aria-label="Hue" aria-valuemin="0" aria-valuemax="360" aria-valuenow="0">
+        <div class="cp-hue-thumb" id="color-picker-hue-thumb"></div>
+      </div>
+      <div class="cp-row">
+        <label class="cp-hex-wrap" for="color-picker-hex">
+          <span class="cp-hex-label">HEX</span>
+          <input id="color-picker-hex" type="text" maxlength="7" spellcheck="false" autocomplete="off" aria-label="Hex color">
+        </label>
+        <button type="button" class="btn glass small" id="color-picker-done">Done</button>
+      </div>
+      <div class="cp-presets-wrap">
+        <span class="cp-presets-label">Logo presets</span>
+        <div class="cp-presets" id="color-picker-presets" role="group" aria-label="Preset colors"></div>
+      </div>
+    </div>
+    <div class="dialog-actions settings-actions">
+      <button type="button" class="btn ghost" id="settings-reset">Reset to defaults</button>
+      <span class="picker-spacer"></span>
       <button type="button" class="btn primary" id="settings-done">Done</button>
     </div>
   </dialog>

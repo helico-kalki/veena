@@ -2,15 +2,16 @@
 
 *fully vibecoded, also this README*
 
-Veena comes in five forms that share the same player, playlists and Rust/WASM core:
+Veena comes in these forms that share the same player, playlists and Rust/WASM core:
 
-- **Browser extension** for Brave (and Chrome) that builds on Brave Playlist. It adds media from YouTube Music, SoundCloud, Spotify and Mediathek pages, and has a toolbar popup.
-- **Self-hosted website** that runs without Brave or the extension. It serves the same player and Veena Recap from a small Node.js server, keeps the library on the server, and works on every device in a Tailscale network. See [Website (self-hosted)](#website-self-hosted) and the [Raspberry Pi setup tutorial](docs/raspberry-pi.md).
+- **Browser extensions** for Brave, Chrome, Firefox and Safari that build on Brave Playlist. They add media from YouTube Music, SoundCloud, Spotify and Mediathek pages, have a toolbar popup, and work locally without a server.
+- **Self-hosted website and PWA** that runs without Brave or an extension. It serves the same player and Veena Recap from a small Node.js server, keeps the library on the server, works on every device in a Tailscale network, and can be installed as an app on your device. See [Website (self-hosted)](#website-self-hosted) and the [Raspberry Pi setup tutorial](docs/raspberry-pi.md).
 - **Android app** that connects to your Veena server and adds six home-screen widgets: last track, last playlist, last group, a selected playlist, a selected track, and My radio.
-- **Windows and Linux desktop app** that starts the bundled Veena server and opens the player in its own window.
+- **iOS app** that connects to your Veena server with a full-screen player, setup screen and saved servers.
+- **Windows, Linux and macOS desktop app** that starts the bundled Veena server and opens the player in its own window.
 - **Veena CLI** that controls a running Veena server from the terminal: playlists, search, playback, queue and volume.
 
-Build and usage steps for the Android, desktop and CLI apps are in [docs/apps.md](docs/apps.md). GitHub Actions release setup is in [docs/releases.md](docs/releases.md).
+Build and usage steps for the extensions, PWA, Android, iOS, desktop and CLI apps are in [docs/apps.md](docs/apps.md). GitHub Actions release setup is in [docs/releases.md](docs/releases.md).
 
 Extension features:
 
@@ -18,7 +19,9 @@ Extension features:
 - Artwork and video view: tracks show cover art by default. YouTube items and direct videos have a **Video** / **Artwork** button on the stage to switch views without reloading the player. In video view, a **Fullscreen** button plays the stage full screen. In fullscreen, the Fullscreen and Artwork buttons hide after a few seconds without mouse movement and come back when you move the cursor.
 - Automatic next track: when a track ends, the queue continues by itself. The **Preload** button (bolt icon, `P`) warms up the next track, and the player also preloads the next item in the background. The preloaded player is reused when the track starts.
 - Better playlists: create, rename, delete, sort, search, reorder by drag and drop, remove tracks, and drag sidebar playlists to sort them. The **Sort** button sits on the right, has a sort icon, and opens a custom menu with Title, Artist, Duration and Recently added. After a sort or a manual track reorder, an **Undo sort** / **Undo reorder** button restores the previous order.
-- Playlist groups: create groups with the folder button above the playlist list, drag playlists onto a group header or use **Move to group** in the playlist right-click menu, then collapse, expand, rename or delete groups. Ungrouped playlists and groups share one sidebar order, and you can drag either kind to sort them independently of their type. Deleting a group keeps its playlists in the library. Adding items or importing playlists never changes the playlist that is open in the player.
+- Playlist groups: create groups with the folder button above the playlist list, drag playlists onto a group header or use **Move to group** in the playlist right-click menu, then collapse, expand, rename or delete groups. Groups can be added inside other groups to any depth: use **New subgroup…** or **Move group to…** in the group right-click menu, or drag a group onto another group header. Ungrouped playlists and groups share one sidebar order, and you can drag either kind to sort them independently of their type. Deleting a group keeps its playlists in the library and moves its subgroups up one level. Adding items or importing playlists never changes the playlist that is open in the player.
+- Duplicate and copy playlists: right-click a playlist and choose **Duplicate playlist** to create an independent copy with the same tracks in the same group, or **Copy playlist** to copy its name, track list and links to the clipboard.
+- No server needed: Veena runs locally in the browser extension by default, with all data in this browser. Open **Settings → Server** and keep **Local only** to use it without any server. To share one library between devices, choose **Server**, enter your self-hosted Veena server URL and connect; you can switch back to local mode at any time.
 - Recommendations and **My radio**: start **My radio** in the sidebar for an endless mix of your library, frequent tracks and new suggestions. Use the **Autoplay recommendations** switch under the sidebar buttons to turn automatic recommendations after a playlist ends on or off. Tracks, playlists and playlist groups have **Exclude ... from My radio** / **Include ... in My radio** in their right-click menus.
 - Added-state indicators: the toolbar badge shows `✓` with the title **Veena — already added to Veena** when the page media is in your library, or `+` with **Veena — not added to Veena** when it is not. In-page add buttons change from **Add ... to Veena** to **Already added to Veena** (or **Playlist already added**), and the popup page card and playlist rows show **Already added** / **Not added** instead of song counts.
 - Playlist pictures: use **Edit picture** or right-click a playlist and choose **Change picture**. Pick an image file (it is cropped to a square and saved locally) or paste an image link, then save or remove it.
@@ -26,7 +29,7 @@ Extension features:
 - Make available offline: direct audio and video links (for example self-hosted MP3, WAV, MP4 files) can be saved as offline copies in the browser with the download button on the track row or the track menu. When an offline copy exists, playback uses the cached file. This feature is limited to direct media links only; it does not download tracks from YouTube, SoundCloud, Spotify, Deezer or ARD/ZDF.
 - Export and import playlists and songs: the **Export data** and **Import data** buttons at the bottom of the player sidebar save all playlists and songs (plus settings, queue and listening history) to a JSON file. You can also right-click a playlist and choose **Export playlist**, or right-click a track and choose **Export song**. On import, **Merge with my library** is the default: it adds missing playlists and songs and skips duplicates without removing or overwriting current data. Choose **Replace all data** in the dialog only when you want to overwrite the current library. Import accepts full exports, single playlist files, single song files and lists of playlists or songs.
 - Resizable layout: slide the edge of the playlist sidebar and the playback panel to change their widths. Each sidebar has a hide button; small restore buttons bring a hidden sidebar back. The player remembers both sizes and hidden states.
-- Right-click menus on tracks, sidebar playlists, groups and queue rows: Play / Play now, **Play next**, **Add to queue**, **Add to playlist**, **Exclude ... from My radio** / **Include ... in My radio**, Change picture (playlists), Remove, Rename, Delete.
+- Right-click menus on tracks, sidebar playlists, groups and queue rows: Play / Play now, **Play next**, **Add to queue**, **Add to playlist**, **Duplicate playlist**, **Copy playlist**, **New subgroup…**, **Move group to…**, **Exclude ... from My radio** / **Include ... in My radio**, Change picture (playlists), Remove, Rename, Delete.
 - **Play next** for a track or a whole playlist: it starts right after the current track ends, then normal order continues. **Add to queue** appends a track or a whole playlist from any playlist to the end of the current queue.
 - Shuffle and loop (repeat off / all / one), queue reordering.
 - SoundCloud support: add the playing track, or import a whole set, from an in-page button or the toolbar popup.
@@ -40,11 +43,14 @@ Extension features:
 
 Veena stores its own library in `chrome.storage.local` (key `veena_state_v1`). It does not read or change Brave's built-in Playlist data.
 
-## Apps (Android, Windows, Linux, CLI)
+## Apps (extensions, PWA, Android, iOS, desktop, CLI)
 
-The apps reuse the self-hosted website and its Rust/WASM core. The Android app is a native WebView app with six home-screen widgets. The Windows and Linux app is an Electron window around a bundled local Veena server. The CLI talks to a running Veena server through its HTTP API.
+The apps reuse the self-hosted website and its Rust/WASM core. Firefox and Safari extensions reuse the shared extension code with browser-specific manifests. The website is installable as a PWA. The Android app is a native WebView app with six home-screen widgets. The iOS app is a SwiftUI WebView app with a setup screen and saved servers. The Windows, Linux and macOS desktop app is an Electron window around a bundled local Veena server. The CLI talks to a running Veena server through its HTTP API.
 
 ```bash
+npm run browser:build           # package the Firefox and Safari extensions
+npm run app:ios:build           # build the iOS Simulator app (macOS, XcodeGen)
+npm run app:mac:build           # package the macOS desktop app (macOS)
 npm run app:android:build       # debug APK in apps/android/app/build/outputs/apk/debug/
 npm run app:desktop             # run the desktop app from source
 npm run app:desktop:build       # package the Windows and Linux desktop apps
@@ -57,6 +63,8 @@ See [docs/apps.md](docs/apps.md) for server setup, widget sizes, installation an
 ## Website (self-hosted)
 
 The website lives in `server/` and `web/`. It reuses the extension's player, recap, styles, fonts, icons and `core.wasm`. The Rust core runs on the server, the library is saved to `/data/state.json`, and external search is proxied by the server so the browser has no CORS problems. The extension is not changed by the website and stays a separate tool; move a library between them with **Export data** and **Import data**.
+
+The website is also a Progressive Web App (PWA). Open the server address over HTTP(S) on a secure origin, then install it from the browser menu or **More → Install Veena**. On iPhone and iPad Safari, use **Share → Add to Home Screen**. A service worker (`web/sw.js`) caches the app shell for offline opening; the library and playback still need the server.
 
 Run it locally (Node.js 20+, no `npm install` needed for the server):
 
@@ -96,7 +104,7 @@ How the website differs from the extension:
 
 The compiled core (`extension/core.wasm`) is already in the `extension` folder. If you change Rust code, run `npm run build:core` to rebuild it.
 
-Requirements: Brave 159+ or Chrome 116+ (tested with Brave 159 and Chrome 159 on Windows).
+Requirements: Brave 159+ or Chrome 116+ (tested with Brave 159 and Chrome 159 on Windows). Firefox 140+ uses the add-on in `apps/firefox` (`npm run browser:firefox:build`), and Safari 16.4+ uses the extension in `apps/safari` (`npm run browser:safari:build`).
 
 ## How to use
 
@@ -109,7 +117,7 @@ Requirements: Brave 159+ or Chrome 116+ (tested with Brave 159 and Chrome 159 on
   - **Right-click** a track, sidebar playlist, search result or queue row for its menu. Use **Play next** to queue a track or a playlist after the current track; the playback panel shows it under **Play next**. Use **Add to queue** to append it to the end of the playback panel, even if it comes from another playlist. Use **Add to playlist** to pick a target playlist (or create a new one) and add the track or all tracks of the playlist there. Playlist and track menus also have **Export playlist** and **Export song**; search result menus have **Play now**, **Add to playlist**, **Export song** and **Open on ...**.
   - To change a playlist picture, use **Edit picture** in the playlist header or right-click the playlist and choose **Change picture**. Choose an image file or paste an https image link, then click **Save**. **Remove picture** goes back to the default cover.
   - Use **Export data** in the sidebar footer to download a JSON backup of all playlists and songs. Use **Import data** to load a backup, single playlist, single song or a list of them. The dialog defaults to **Merge with my library**: imported playlists with the same name get the missing songs appended, other playlists are added, and existing playlists, pictures, settings, queue and history stay unchanged. Select **Replace all data** in the dialog to remove the current data first.
-  - Drag a sidebar playlist or group by its grip to change the shared sidebar order; drop a playlist onto a group header to move it into that group. Drag the vertical edges of the sidebar and playback panel to resize them. Use the hide button in each sidebar to hide it; click the small restore button at the top corner to show it again.
+  - Drag a sidebar playlist or group by its grip to change the shared sidebar order; drop a playlist onto a group header to move it into that group, or drop a group onto another group header to nest it. Drag the vertical edges of the sidebar and playback panel to resize them. Use the hide button in each sidebar to hide it; click the small restore button at the top corner to show it again.
   - Use the **bolt** button (or `P`) to preload the next track. Use the **Video / Artwork** button on the cover to switch views. In video view, use **Fullscreen** (or Exit fullscreen) to fill the screen. In fullscreen, the Fullscreen and Artwork buttons hide after a few idle seconds and show again when you move the mouse.
   - Use the **Sort** button on the right of the playlist header to open its custom sort menu.
   - Use the **Undo sort** button that appears after sorting or dragging tracks to restore the previous order.
@@ -136,21 +144,26 @@ Requirements: Brave 159+ or Chrome 116+ (tested with Brave 159 and Chrome 159 on
 
 ```
 web/
-  ui-shared.js          Website adapter: maps extension messaging calls to the server API
+  ui-shared.js          Website adapter and PWA service worker registration
+  sw.js                 PWA service worker: caches the app shell for offline use
 server/
-  server.mjs            Website server: static files, /api/core, /api/search, SSE state events
+  server.mjs            Website server: static files, PWA manifest/service worker, /api/core, /api/search, SSE state events
   core-store.mjs        Owns the WASM core, serializes operations, saves /data/state.json
   search.mjs            External search providers (YouTube Music, Spotify, SoundCloud, Deezer, ARD/ZDF)
 docs/
   raspberry-pi.md       Tutorial: website on a Raspberry Pi with Docker and Tailscale
-  apps.md               Android, desktop and CLI app setup, builds and widgets
+  apps.md               Extension, PWA, Android, iOS, desktop and CLI setup, builds and widgets
   releases.md           GitHub Actions setup for app releases
 apps/
   cli/veena.js          Veena CLI (playlists, search, playback, queue, volume)
   android/              Android WebView app and home-screen widgets
-  desktop/              Electron desktop app and Windows installer
+  ios/                  iOS SwiftUI WebView app (XcodeGen project)
+  desktop/              Electron desktop app, Windows installer and macOS packaging
+  firefox/              Firefox add-on manifest and build output
+  safari/               Safari Web Extension manifest and Xcode converter helper
 extension/
-  manifest.json         Manifest V3 configuration
+  manifest.json         Chrome Manifest V3 configuration
+  manifest.webmanifest  PWA web app manifest
   background.js         Service worker: owns the WASM core, storage, messaging
   core.wasm             Compiled Rust core
   core_glue.js          WASM loading and JSON call wrapper
@@ -176,6 +189,11 @@ rust/core/
   tests/core.rs         Rust tests (fixtures in tests/fixtures)
 scripts/
   build-core.mjs        Builds the Rust core for wasm32-unknown-unknown
+  build-firefox.mjs     Builds the Firefox add-on folder and ZIP
+  build-safari.mjs      Stages the Safari extension and runs Apple's converter on macOS
+  build-ios.mjs         Generates and builds the iOS app with XcodeGen and Xcode
+  browser-extension.mjs Shared extension copy helper
+  zip.mjs               Small ZIP writer for extension packages
   render-icons.mjs      Renders PNG icons from the SVG with headless Chrome
   render-widget-previews.mjs  Renders the Android widget preview PNGs
   render-installer-assets.mjs Renders the Windows installer artwork

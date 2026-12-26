@@ -1,6 +1,7 @@
 // Generic page-media detector + provider registry shared by the site content scripts.
 (() => {
   if (window.__Veena?.version) return;
+  if (globalThis.browser && !globalThis.chrome) globalThis.chrome = globalThis.browser;
 
   const B = {
     version: 1,
@@ -48,18 +49,12 @@
       }
       return out;
     },
-    sendBackground(msg) {
-      return new Promise((resolve, reject) => {
-        try {
-          chrome.runtime.sendMessage(msg, (res) => {
-            const err = chrome.runtime.lastError;
-            if (err) reject(new Error(err.message));
-            else resolve(res);
-          });
-        } catch (err) {
-          reject(err);
-        }
-      });
+    async sendBackground(msg) {
+      try {
+        return await chrome.runtime.sendMessage(msg);
+      } catch (err) {
+        throw new Error(err?.message || String(err));
+      }
     },
     async removeItemEverywhere(item, existingState = null) {
       let st = existingState;

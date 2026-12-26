@@ -2,6 +2,8 @@
 // It shows the current queue item and controls it from any Veena page.
 import { icon, esc, fmtTime, sourceLabel, coreCall, onStateChanged, openPlayer, applyAppearance } from './ui-shared.js';
 
+if (globalThis.browser && !globalThis.chrome) globalThis.chrome = globalThis.browser;
+
 const BAR_ID = 'veena-player-bar';
 
 let state = null;

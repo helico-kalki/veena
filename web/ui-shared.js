@@ -1,6 +1,13 @@
 // Veena website adapter. The player and recap pages are shared with the browser
 // extension; this module maps their extension messaging calls to the website server.
 
+// Install as a PWA when the website is served over HTTP(S).
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator && /^https?:$/.test(window.location.protocol)) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }, { once: true });
+}
+
 export {
   LOGO_SVG,
   icon,
@@ -58,6 +65,25 @@ export async function send(msg) {
 export function openRecap() {
   const win = window.open('/recap.html', 'veena-recap');
   if (!win) window.location.assign('/recap.html');
+}
+
+// This page is already served by a Veena server. It needs no cloud server.
+export async function getServerInfo() {
+  return {
+    platform: 'website',
+    canChange: false,
+    localAvailable: true,
+    enabled: true,
+    url: window.location.origin,
+  };
+}
+
+export async function testServer(url) {
+  return { ok: true, url: String(url || window.location.origin).replace(/\/+$/, '') };
+}
+
+export async function saveServerConfig() {
+  throw new Error('Server settings are managed by the app that opened this page.');
 }
 
 export function openPlayer() {

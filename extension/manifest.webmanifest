@@ -1,0 +1,46 @@
+{
+  "id": "/",
+  "name": "Veena — Music Player",
+  "short_name": "Veena",
+  "description": "A better playlist player: smart playlists, playlist groups, shuffle, radio, search and Recap. Runs without a server in the browser extension; install the website as an app on your device.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0a0812",
+  "theme_color": "#0a0812",
+  "categories": ["music", "entertainment"],
+  "icons": [
+    {
+      "src": "icons/icon192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Open player",
+      "short_name": "Player",
+      "url": "/",
+      "icons": [{ "src": "icons/icon192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Veena Recap",
+      "short_name": "Recap",
+      "url": "/recap.html",
+      "icons": [{ "src": "icons/icon192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

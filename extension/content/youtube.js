@@ -4,6 +4,7 @@
   const B = window.__Veena;
   if (!B || B.youtubeLoaded) return;
   B.youtubeLoaded = true;
+  if (globalThis.browser && !globalThis.chrome) globalThis.chrome = globalThis.browser;
 
   const isYtm = location.hostname === 'music.youtube.com';
   const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
@@ -426,18 +427,12 @@
     }, 3400);
   }
 
-  function sendBg(msg) {
-    return new Promise((resolve, reject) => {
-      try {
-        chrome.runtime.sendMessage(msg, (res) => {
-          const err = chrome.runtime.lastError;
-          if (err) reject(new Error(err.message));
-          else resolve(res);
-        });
-      } catch (err) {
-        reject(err);
-      }
-    });
+  async function sendBg(msg) {
+    try {
+      return await chrome.runtime.sendMessage(msg);
+    } catch (err) {
+      throw new Error(err?.message || String(err));
+    }
   }
 
   async function callCore(op, data = {}) {
