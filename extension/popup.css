@@ -18,11 +18,12 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+html { width: 376px; }
 html, body { margin: 0; padding: 0; }
 
 body {
   width: 376px;
-  max-width: 100vw;
+  min-width: 376px;
   color: var(--text);
   font-family: var(--font);
   font-size: 13px;

@@ -2,12 +2,17 @@ package com.veena.app;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
 import android.text.InputType;
+import android.util.Base64;
+import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -31,7 +36,13 @@ import android.widget.Toast;
 
 import com.veena.app.widget.WidgetUpdater;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -268,6 +279,25 @@ public class MainActivity extends Activity {
         settings.setAllowFileAccess(true);
 
         webView.addJavascriptInterface(new NativeBridge(), "VeenaNative");
+        webView.setOnDragListener((view, event) -> {
+            if (!webVisible) return false;
+            switch (event.getAction()) {
+                case DragEvent.ACTION_DRAG_STARTED:
+                    return dragHasUris(event);
+                case DragEvent.ACTION_DRAG_ENTERED:
+                    evalJs("window.__veenaNativeDrag && window.__veenaNativeDrag(true)");
+                    return true;
+                case DragEvent.ACTION_DRAG_EXITED:
+                case DragEvent.ACTION_DRAG_ENDED:
+                    evalJs("window.__veenaNativeDrag && window.__veenaNativeDrag(false)");
+                    return true;
+                case DragEvent.ACTION_DROP:
+                    handleNativeDrop(event);
+                    return true;
+                default:
+                    return true;
+            }
+        });
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -330,6 +360,78 @@ public class MainActivity extends Activity {
         });
     }
 
+    private boolean dragHasUris(DragEvent event) {
+        ClipData clip = event.getClipData();
+        if (clip == null) return false;
+        for (int i = 0; i < clip.getItemCount(); i += 1) {
+            if (clip.getItemAt(i).getUri() != null) return true;
+        }
+        return false;
+    }
+
+    private void evalJs(String script) {
+        if (webView != null) webView.evaluateJavascript(script, null);
+    }
+
+    private String droppedFileName(Uri uri) {
+        String name = null;
+        try (Cursor cursor = getContentResolver().query(
+                uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (index >= 0) name = cursor.getString(index);
+            }
+        } catch (Exception ignored) {
+            // Fall back to the URI path.
+        }
+        if (name == null || name.isEmpty()) {
+            String last = uri.getLastPathSegment();
+            name = last == null || last.isEmpty() ? "dropped-file" : last;
+        }
+        return name;
+    }
+
+    private void handleNativeDrop(DragEvent event) {
+        ClipData clip = event.getClipData();
+        if (clip == null) {
+            evalJs("window.__veenaNativeDrag && window.__veenaNativeDrag(false)");
+            return;
+        }
+        List<Uri> uris = new ArrayList<>();
+        for (int i = 0; i < clip.getItemCount(); i += 1) {
+            Uri uri = clip.getItemAt(i).getUri();
+            if (uri != null) uris.add(uri);
+        }
+        new Thread(() -> {
+            JSONArray files = new JSONArray();
+            for (Uri uri : uris) {
+                try (InputStream input = getContentResolver().openInputStream(uri)) {
+                    if (input == null) continue;
+                    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                    byte[] chunk = new byte[32768];
+                    int read;
+                    while ((read = input.read(chunk)) != -1) {
+                        buffer.write(chunk, 0, read);
+                    }
+                    String name = droppedFileName(uri);
+                    String type = getContentResolver().getType(uri);
+                    if (type == null) type = java.net.URLConnection.guessContentTypeFromName(name);
+                    JSONObject file = new JSONObject();
+                    file.put("name", name);
+                    file.put("type", type == null ? "" : type);
+                    file.put("data", Base64.encodeToString(buffer.toByteArray(), Base64.NO_WRAP));
+                    files.put(file);
+                } catch (Exception ignored) {
+                    // Skip files that cannot be read.
+                }
+            }
+            final String js = files.length() > 0
+                ? "window.__veenaNativeDropFiles && window.__veenaNativeDropFiles(" + files + ")"
+                : "window.__veenaNativeDrag && window.__veenaNativeDrag(false)";
+            runOnUiThread(() -> evalJs(js));
+        }, "veena-drop").start();
+    }
+
     private void hookWidgetUpdates(WebView view) {
         String js = "(function(){"
             + "if(window.__veenaWidgetHook)return;window.__veenaWidgetHook=true;"
@@ -340,7 +442,7 @@ public class MainActivity extends Activity {
             + "setInterval(function(){if(!document.hidden)ping();},20000);"
             + "function addAndroidMore(){"
             + "var list=document.querySelector('#more-dialog .more-list');"
-            + "if(!list||document.getElementById('more-android-server'))return;"
+            + "if(!list||document.getElementById('more-android-refresh'))return;"
             + "function make(id,title,sub,iconBody,action){"
             + "var b=document.createElement('button');b.className='more-item';b.id=id;b.type='button';"
             + "var ic=document.createElement('span');ic.className='more-item-ico';"
@@ -352,7 +454,6 @@ public class MainActivity extends Activity {
             + "b.addEventListener('click',function(){try{if(window.VeenaNative)window.VeenaNative[action]();}catch(e){}try{var d=document.getElementById('more-dialog');if(d&&d.close)d.close();}catch(e){}});"
             + "list.appendChild(b);"
             + "}"
-            + "make('more-android-server','Server settings','Change the Veena server','<circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z\"/>','openServerSettings');"
             + "make('more-android-refresh','Refresh widgets','Update home-screen widgets now','<polyline points=\"23 4 23 10 17 10\"/><polyline points=\"1 20 1 14 7 14\"/><path d=\"M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15\"/>','refreshWidgets');"
             + "}"
             + "addAndroidMore();setTimeout(addAndroidMore,800);"
@@ -372,6 +473,80 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (webVisible) showSetup(true);
             });
+        }
+
+        @JavascriptInterface
+        public String getServerInfo() {
+            JSONObject info = new JSONObject();
+            try {
+                info.put("platform", "android");
+                info.put("canChange", true);
+                info.put("localAvailable", false);
+                info.put("enabled", true);
+                info.put("url", VeenaApi.serverUrl(MainActivity.this));
+                info.put("servers", new JSONArray(VeenaApi.recentServers(MainActivity.this)));
+            } catch (Exception ignored) {
+            }
+            return info.toString();
+        }
+
+        @JavascriptInterface
+        public String testServer(String raw) {
+            JSONObject out = new JSONObject();
+            try {
+                String resolved = VeenaApi.resolveServer(raw == null ? "" : raw);
+                out.put("ok", true);
+                out.put("url", resolved);
+            } catch (Exception err) {
+                String message = err.getMessage();
+                try {
+                    out.put("ok", false);
+                    out.put("error", message == null || message.isEmpty() ? "Could not connect to the server." : message);
+                } catch (Exception ignored) {
+                }
+            }
+            return out.toString();
+        }
+
+        @JavascriptInterface
+        public String saveServerConfig(String configJson) {
+            JSONObject out = new JSONObject();
+            String raw = "";
+            try {
+                JSONObject cfg = new JSONObject(configJson == null || configJson.isEmpty() ? "{}" : configJson);
+                raw = cfg.optString("url", "");
+            } catch (Exception ignored) {
+            }
+            final String target = VeenaApi.normalizeUrl(raw);
+            if (target.isEmpty()) {
+                try {
+                    out.put("ok", false);
+                    out.put("error", "Enter a valid server address. Example: https://veena.example.ts.net or http://192.168.1.50:8899");
+                } catch (Exception ignored) {
+                }
+                return out.toString();
+            }
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                VeenaApi.setServerUrl(MainActivity.this, target);
+                VeenaApi.rememberServer(MainActivity.this, target);
+                if (urlInput != null) urlInput.setText(target);
+                showWeb();
+                WidgetUpdater.requestUpdate(MainActivity.this);
+            });
+            try {
+                List<String> servers = VeenaApi.recentServers(MainActivity.this);
+                JSONArray arr = new JSONArray();
+                arr.put(target);
+                for (String server : servers) {
+                    if (!server.equals(target)) arr.put(server);
+                }
+                out.put("ok", true);
+                out.put("url", target);
+                out.put("servers", arr);
+            } catch (Exception ignored) {
+            }
+            return out.toString();
         }
 
         @JavascriptInterface

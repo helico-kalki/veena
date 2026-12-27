@@ -640,13 +640,13 @@ pub fn normalize_item_input(input: &ItemInput, id: String, now: u64) -> Result<I
             play_url = None; // Spotify plays through the embed player.
         }
         "direct" => {
-            let candidate = play_url.clone().or_else(|| {
-                if url.starts_with("http://") || url.starts_with("https://") {
-                    Some(url.clone())
-                } else {
-                    None
-                }
-            });
+            let is_media_url = |u: &str| {
+                u.starts_with("http://") || u.starts_with("https://") || u.starts_with("/api/media/")
+            };
+            let candidate = play_url
+                .clone()
+                .filter(|u| is_media_url(u))
+                .or_else(|| if is_media_url(&url) { Some(url.clone()) } else { None });
             let Some(pu) = candidate else {
                 return Err("Direct media item is missing a media URL".into());
             };

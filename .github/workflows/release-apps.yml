@@ -298,3 +298,130 @@ jobs:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
           files: release-assets/*
           fail_on_unmatched_files: true
+
+  cli-linux:
+    name: Linux CLI installer
+    needs: ios-simulator
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'dev' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build Linux CLI installer
+        run: node scripts/build-cli-installers.mjs linux --arch=x64
+
+      - name: Collect Linux CLI installer
+        run: |
+          mkdir -p release-assets
+          cp apps/cli/dist/Veena-CLI-*-linux-x64.tar.gz "release-assets/Veena-CLI-${VERSION}-linux-x64.tar.gz"
+
+      - name: Upload Linux CLI installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-linux
+          path: release-assets/*
+          if-no-files-found: error
+
+      - name: Add Linux CLI installer to release
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.tag != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          files: release-assets/*
+          fail_on_unmatched_files: true
+
+  cli-windows:
+    name: Windows CLI installer
+    needs: cli-linux
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'dev' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'nsis.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'nsis'
+          curl.exe -L --fail --retry 3 'https://sourceforge.net/projects/nsis/files/NSIS%203/3.11/nsis-3.11.zip/download' -o $zip
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS download failed.' }
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          "MAKENSIS=$dir\nsis-3.11\Bin\makensis.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build Windows CLI installer
+        run: node scripts/build-cli-installers.mjs win32 --arch=x64
+
+      - name: Collect Windows CLI installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $installer = Get-ChildItem apps/cli/dist -Filter 'Veena-CLI-Setup-*.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'Windows CLI installer was not created.' }
+          Copy-Item -LiteralPath $installer.FullName -Destination "release-assets\Veena-CLI-${env:VERSION}-windows-x64-setup.exe"
+
+      - name: Upload Windows CLI installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-windows
+          path: release-assets/*
+          if-no-files-found: error
+
+      - name: Add Windows CLI installer to release
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.tag != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          files: release-assets/*
+          fail_on_unmatched_files: true
+
+  cli-macos:
+    name: macOS CLI installer
+    needs: cli-windows
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'dev' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build macOS CLI installers
+        run: |
+          node scripts/build-cli-installers.mjs darwin --arch=x64
+          node scripts/build-cli-installers.mjs darwin --arch=arm64
+
+      - name: Collect macOS CLI installers
+        run: |
+          mkdir -p release-assets
+          cp apps/cli/dist/Veena-CLI-*-macos-x64.pkg "release-assets/Veena-CLI-${VERSION}-macos-x64.pkg"
+          cp apps/cli/dist/Veena-CLI-*-macos-arm64.pkg "release-assets/Veena-CLI-${VERSION}-macos-arm64.pkg"
+
+      - name: Upload macOS CLI installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-macos
+          path: release-assets/*
+          if-no-files-found: error
+
+      - name: Add macOS CLI installers to release
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.tag != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          files: release-assets/*
+          fail_on_unmatched_files: true

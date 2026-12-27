@@ -151,6 +151,7 @@ Var Installed
 Var FontBody
 Var FontBold
 Var FontSmall
+Var FontPath
 Var DeleteUserDataCheckbox
 Var DeleteUserDataCheck
 
@@ -212,9 +213,12 @@ Function SetupPage
   File /oname=$PLUGINSDIR\check-off.bmp "${ASSETS_DIR}\check-off.bmp"
   File /oname=$PLUGINSDIR\close.bmp "${ASSETS_DIR}\close.bmp"
 
-  CreateFont $FontBody "Geist" 15 500
-  CreateFont $FontBold "Geist" 14 700
-  CreateFont $FontSmall "Geist" 12 400
+  ; Match the bitmap text sizes on the setup background (sub 12.5px, section 12px,
+  ; button 14.5px) so the live controls sit in the same visual hierarchy.
+  CreateFont $FontBody "Geist" 11 500
+  CreateFont $FontPath "Geist" 12 500
+  CreateFont $FontBold "Geist" 11 700
+  CreateFont $FontSmall "Geist" 9 400
 
   nsDialogs::Create 1018
   Pop $DIALOG
@@ -232,7 +236,7 @@ Function SetupPage
   ; Target folder card.
   !insertmacro TextLabel $PathText ${SS_ENDELLIPSIS} 372 197 332 24 "$INSTDIR"
   SetCtlColors $PathText 0xF5F3FF 0x1C1730
-  SendMessage $PathText ${WM_SETFONT} $FontBody 1
+  SendMessage $PathText ${WM_SETFONT} $FontPath 1
 
   !insertmacro TextLabel $ChangeBtn ${SS_RIGHT}|${SS_CENTERIMAGE} 736 195 72 26 "Change"
   SetCtlColors $ChangeBtn 0xFF85BD 0x1C1730
@@ -530,10 +534,17 @@ Function un.LoadGeistFonts
   !insertmacro LoadGeistFonts
   CreateFont $FontBold "Geist" 14 700
   CreateFont $FontBody "Geist" 9 400
+  ; Style the outer wizard window, header text, branding text and stock buttons.
+  SendMessage $HWNDPARENT ${WM_SETFONT} $FontBody 1
   GetDlgItem $0 $HWNDPARENT 1037
   SendMessage $0 ${WM_SETFONT} $FontBold 1
   GetDlgItem $0 $HWNDPARENT 1038
   SendMessage $0 ${WM_SETFONT} $FontBody 1
+  GetDlgItem $0 $HWNDPARENT 1256
+  SendMessage $0 ${WM_SETFONT} $FontBody 1
+  GetDlgItem $0 $HWNDPARENT 1028
+  SendMessage $0 ${WM_SETFONT} $FontBody 1
+  Call un.StyleButtons
 FunctionEnd
 
 Function un.StyleButtons
@@ -561,19 +572,16 @@ FunctionEnd
 
 Function un.StyleConfirm
   CreateFont $FontBody "Geist" 9 400
-  FindWindow $0 "#32770" "" $HWNDPARENT
-  GetDlgItem $1 $0 1006
-  ${If} $1 P<> 0
-    SendMessage $1 ${WM_SETFONT} $FontBody 1
-  ${EndIf}
-  GetDlgItem $1 $0 1029
-  ${If} $1 P<> 0
-    SendMessage $1 ${WM_SETFONT} $FontBody 1
-  ${EndIf}
-  GetDlgItem $1 $0 1000
-  ${If} $1 P<> 0
-    SendMessage $1 ${WM_SETFONT} $FontBody 1
-  ${EndIf}
+  ; MUI fills these handles before the custom SHOW callback runs.
+  SendMessage $mui.UnConfirmPage.Text ${WM_SETFONT} $FontBody 1
+  SendMessage $mui.UnConfirmPage.DirectoryText ${WM_SETFONT} $FontBody 1
+  SendMessage $mui.UnConfirmPage.Directory ${WM_SETFONT} $FontBody 1
+  GetDlgItem $0 $HWNDPARENT 1037
+  SendMessage $0 ${WM_SETFONT} $FontBold 1
+  GetDlgItem $0 $HWNDPARENT 1038
+  SendMessage $0 ${WM_SETFONT} $FontBody 1
+  GetDlgItem $0 $HWNDPARENT 1256
+  SendMessage $0 ${WM_SETFONT} $FontBody 1
   Call un.StyleButtons
 FunctionEnd
 
@@ -597,6 +605,12 @@ Function un.DataPage
   !insertmacro MUI_HEADER_TEXT "Your library" "Choose what to do with your Veena data."
   CreateFont $FontBody "Geist" 9 400
   CreateFont $FontBold "Geist" 10 600
+  GetDlgItem $0 $HWNDPARENT 1037
+  SendMessage $0 ${WM_SETFONT} $FontBold 1
+  GetDlgItem $0 $HWNDPARENT 1038
+  SendMessage $0 ${WM_SETFONT} $FontBody 1
+  GetDlgItem $0 $HWNDPARENT 1256
+  SendMessage $0 ${WM_SETFONT} $FontBody 1
   nsDialogs::Create 1018
   Pop $0
   ${If} $0 == error

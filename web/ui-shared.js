@@ -50,6 +50,30 @@ export async function coreCall(op, data = {}) {
   return requestJson('/api/core', { op, data });
 }
 
+// Uploads a local audio or video file to the Veena server that serves this page.
+export async function uploadMediaFile(file) {
+  let res;
+  try {
+    res = await fetch(`/api/media?name=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': file.type || 'application/octet-stream', Accept: 'application/json' },
+      body: file,
+    });
+  } catch {
+    throw new Error('The Veena server is not reachable. Check that it is running.');
+  }
+  let payload = null;
+  try {
+    payload = await res.json();
+  } catch {
+    payload = null;
+  }
+  if (!res.ok || !payload?.url) {
+    throw new Error(payload?.error || `Upload failed (${res.status}).`);
+  }
+  return payload;
+}
+
 export async function send(msg) {
   if (msg?.type === 'search:external') {
     return requestJson('/api/search', {
@@ -67,8 +91,41 @@ export function openRecap() {
   if (!win) window.location.assign('/recap.html');
 }
 
-// This page is already served by a Veena server. It needs no cloud server.
+function parseBridgeJson(value) {
+  if (typeof value === 'string') {
+    try {
+      return JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  return value && typeof value === 'object' ? value : null;
+}
+
+// This page is served by a Veena server. Native apps (desktop, Android, iOS)
+// expose a small bridge so the shared Settings dialog can show the same server
+// picker everywhere. A plain browser page gets a read-only status.
 export async function getServerInfo() {
+  const desktop = typeof window !== 'undefined' ? window.VeenaDesktop : null;
+  if (desktop?.getServerInfo) {
+    try {
+      const info = parseBridgeJson(await desktop.getServerInfo());
+      if (info) return info;
+    } catch {
+      // Fall through to the read-only info below.
+    }
+  }
+  const native = typeof window !== 'undefined' ? window.VeenaNative : null;
+  if (native?.getServerInfo) {
+    try {
+      const info = parseBridgeJson(await native.getServerInfo());
+      if (info) return info;
+    } catch {
+      // Fall through to the injected info below.
+    }
+  }
+  const injected = typeof window !== 'undefined' ? window.__VEENA_BRIDGE__?.serverInfo : null;
+  if (injected && typeof injected === 'object') return injected;
   return {
     platform: 'website',
     canChange: false,
@@ -79,10 +136,34 @@ export async function getServerInfo() {
 }
 
 export async function testServer(url) {
+  const desktop = typeof window !== 'undefined' ? window.VeenaDesktop : null;
+  if (desktop?.testServer) {
+    const res = parseBridgeJson(await desktop.testServer(String(url || '').trim()));
+    if (res?.error) throw new Error(res.error);
+    if (res?.ok) return res;
+  }
+  const native = typeof window !== 'undefined' ? window.VeenaNative : null;
+  if (native?.testServer) {
+    const res = parseBridgeJson(await native.testServer(String(url || '').trim()));
+    if (res?.error) throw new Error(res.error);
+    if (res?.ok) return res;
+  }
   return { ok: true, url: String(url || window.location.origin).replace(/\/+$/, '') };
 }
 
-export async function saveServerConfig() {
+export async function saveServerConfig(config = {}) {
+  const desktop = typeof window !== 'undefined' ? window.VeenaDesktop : null;
+  if (desktop?.saveServerConfig) {
+    const res = parseBridgeJson(await desktop.saveServerConfig(config));
+    if (res?.error) throw new Error(res.error);
+    if (res) return res;
+  }
+  const native = typeof window !== 'undefined' ? window.VeenaNative : null;
+  if (native?.saveServerConfig) {
+    const res = parseBridgeJson(await native.saveServerConfig(JSON.stringify(config)));
+    if (res?.error) throw new Error(res.error);
+    if (res) return res;
+  }
   throw new Error('Server settings are managed by the app that opened this page.');
 }
 

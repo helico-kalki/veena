@@ -20,7 +20,11 @@
     "browser:firefox:build": "node scripts/build-firefox.mjs",
     "browser:safari:build": "node scripts/build-safari.mjs",
     "icons:render": "node scripts/render-icons.mjs",
-    "cli": "node apps/cli/veena.js"
+    "cli": "node apps/cli/veena.js",
+    "cli:installer": "node scripts/build-cli-installers.mjs",
+    "cli:installer:win": "node scripts/build-cli-installers.mjs win32 --arch=x64",
+    "cli:installer:linux": "node scripts/build-cli-installers.mjs linux --arch=x64",
+    "cli:installer:mac": "node scripts/build-cli-installers.mjs darwin --arch=x64 && node scripts/build-cli-installers.mjs darwin --arch=arm64"
   },
   "devDependencies": {
     "puppeteer-core": "^24.0.0"

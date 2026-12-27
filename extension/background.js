@@ -266,7 +266,8 @@ function normalizeServerUrl(value) {
 function normalizeServerConfig(raw) {
   const cfg = raw && typeof raw === 'object' ? raw : {};
   const url = normalizeServerUrl(cfg.url);
-  return { enabled: Boolean(cfg.enabled && url), url };
+  const servers = Array.isArray(cfg.servers) ? cfg.servers.map(normalizeServerUrl).filter(Boolean) : [];
+  return { enabled: Boolean(cfg.enabled && url), url, servers: [...new Set(servers)].slice(0, 8) };
 }
 
 async function ensureServerConfig() {
@@ -475,7 +476,8 @@ async function applyServerConfig(next, options = {}) {
 async function setServerConfig({ enabled, url } = {}) {
   const current = await ensureServerConfig();
   const cleanUrl = normalizeServerUrl(url) || current.url || '';
-  const next = { enabled: Boolean(enabled && cleanUrl), url: cleanUrl };
+  const servers = [...new Set([cleanUrl, ...(current.servers || [])].filter(Boolean))].slice(0, 8);
+  const next = { enabled: Boolean(enabled && cleanUrl), url: cleanUrl, servers };
   if (enabled) {
     if (!cleanUrl) throw new Error('Enter the server URL, for example https://veena.example.ts.net.');
     await testServer(cleanUrl);
@@ -1110,7 +1112,7 @@ async function handleMessage(msg) {
       return resolveMediathekVideo(msg);
     case 'server:get': {
       const cfg = await ensureServerConfig();
-      return { enabled: cfg.enabled, url: cfg.url, localAvailable: true };
+      return { enabled: cfg.enabled, url: cfg.url, servers: cfg.servers || [], localAvailable: true };
     }
     case 'server:test':
       return testServer(msg.url);

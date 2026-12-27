@@ -5,6 +5,7 @@ tests/out-*.png
 data/
 apps/desktop/node_modules/
 apps/desktop/dist/
+apps/cli/dist/
 apps/android/.gradle/
 apps/android/build/
 apps/android/app/build/
@@ -19,3 +20,4 @@ apps/ios/build/
 .tools/
 
 ogprompt.md
+.freebuff

@@ -2,7 +2,7 @@
 
 This guide sets up the Veena website on a Raspberry Pi. The website runs in Docker, saves your library on the Pi, and is reachable only from your own devices through Tailscale. You do not need Rust, Node.js or the browser extension on the Pi.
 
-The website uses the same player, playlists and Veena Recap as the extension. The extension stays a separate tool for adding media from YouTube Music, SoundCloud, Spotify and Mediathek pages. You can move a library between them with **Export data** and **Import data**.
+The website uses the same player, playlists and Veena Recap as the extension. The extension stays a separate tool for adding media from YouTube Music, SoundCloud, Spotify and Mediathek pages. You can move a library between them with **Export** and **Import**.
 
 ## What you need
 
@@ -134,7 +134,7 @@ Then open `http://<pi-tailscale-ip>:8787` on a device with Tailscale connected. 
 
 - **Add music**: click **Search** at the top of the left sidebar and type in the search dialog. Use the source filter buttons and **More results** inside the dialog. Click a local result or an online result to play it right away, or click `+` to add a playable result to the active playlist.
 - **Playlists, queue, Recap**: the controls work the same as in the extension. Open **Veena Recap** from the bottom of the sidebar.
-- **Move your extension library**: in the extension player, click **Export data**. In the website, click **Import data** and choose the file. **Merge with my library** is the default; choose **Replace all data** only when you want to overwrite the website library.
+- **Move your extension library**: in the extension player, click **Export**. In the website, click **Import** and choose the file. **Merge with my library** is the default; choose **Replace all data** only when you want to overwrite the website library.
 - **Add media from pages**: use the browser extension for the **Add to Veena** buttons on YouTube Music, SoundCloud, Spotify and Mediathek pages. The website has no toolbar button because it runs as a normal web page.
 - **Sync between devices**: playlists, queue and listening history are stored on the Pi, so the same library opens on every device that can reach the URL. Offline media copies are stored in each browser separately.
 
@@ -169,7 +169,7 @@ docker run --rm -v veena-data:/data -v "$PWD":/backup alpine \
 docker compose start
 ```
 
-You can also use **Export data** and **Import data** in the player for a JSON backup.
+You can also use **Export** and **Import** in the player for a JSON backup.
 
 ## 9. Troubleshooting
 

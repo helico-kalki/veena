@@ -1,0 +1,13 @@
+#!/bin/sh
+# macOS postinstall: installs the veena command in /usr/local/bin.
+set -eu
+if [ -x /usr/local/veena-cli/veena ]; then
+  chmod +x /usr/local/veena-cli/node /usr/local/veena-cli/veena /usr/local/veena-cli/veena.js 2>/dev/null || true
+  mkdir -p /usr/local/bin
+  cat > /usr/local/bin/veena <<'EOF'
+#!/bin/sh
+exec /usr/local/veena-cli/node /usr/local/veena-cli/veena.js "$@"
+EOF
+  chmod +x /usr/local/bin/veena
+fi
+exit 0

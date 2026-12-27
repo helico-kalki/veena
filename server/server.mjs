@@ -1,8 +1,12 @@
 // Veena website server: serves the shared player/recap UI, owns the Rust/WASM
 // core, persists the library and proxies external music search.
 import http from 'node:http';
+import { createReadStream, createWriteStream } from 'node:fs';
 import fsp from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createStore } from './core-store.mjs';
 import { createSearch } from './search.mjs';
@@ -13,6 +17,25 @@ const webDir = path.join(root, 'web');
 const port = process.env.VEENA_PORT !== undefined && process.env.VEENA_PORT !== '' ? Number(process.env.VEENA_PORT) : 8787;
 const host = process.env.VEENA_HOST || '0.0.0.0';
 const dataDir = path.resolve(process.env.VEENA_DATA_DIR || path.join(root, 'data'));
+const mediaDir = path.join(dataDir, 'media');
+const MAX_MEDIA_BYTES = 1024 * 1024 * 1024;
+const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'opus', 'ogg', 'oga', 'flac', 'm4a', 'aac', 'weba']);
+const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'm4v', 'mov']);
+const MEDIA_TYPES = {
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  opus: 'audio/ogg',
+  ogg: 'audio/ogg',
+  oga: 'audio/ogg',
+  flac: 'audio/flac',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  weba: 'audio/webm',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  m4v: 'video/mp4',
+  mov: 'video/quicktime',
+};
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -63,6 +86,9 @@ const search = createSearch(store.call);
 // ---------------------------------------------------------------------------
 
 const sseClients = new Set();
+// Latest playback position reported by an open player page. This is kept in
+// memory only so the CLI and other clients can show the current song time.
+let playbackReport = null;
 
 function broadcastState(state, reason) {
   const payload = JSON.stringify({ state, reason });
@@ -138,6 +164,123 @@ function readJson(req, limit = 50 * 1024 * 1024) {
   });
 }
 
+function mediaError(message, status = 400) {
+  return Object.assign(new Error(message), { status });
+}
+
+async function handleMediaUpload(req, res) {
+  res.setHeader('Access-Control-Allow-Origin', '*' );
+  const parsedUrl = new URL(req.url || '/', 'http://localhost');
+  const originalName = path.basename(String(parsedUrl.searchParams.get('name') || 'audio').replace(/\\/g, '/')).slice(0, 240);
+  const ext = path.extname(originalName).slice(1).toLowerCase();
+  const kind = AUDIO_EXTENSIONS.has(ext) ? 'audio' : VIDEO_EXTENSIONS.has(ext) ? 'video' : '';
+  if (!kind) {
+    throw mediaError('Unsupported file type. Use MP3, WAV, OPUS, OGG, FLAC, M4A, AAC, WEBM or MP4.', 400);
+  }
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > MAX_MEDIA_BYTES) {
+    throw mediaError('The file is too large. The maximum size is 1 GB.', 413);
+  }
+  const id = `${randomBytes(8).toString('hex')}.${ext}`;
+  await fsp.mkdir(mediaDir, { recursive: true });
+  const finalPath = path.join(mediaDir, id);
+  const tempPath = `${finalPath}.part`;
+  let size = 0;
+  const limiter = new Transform({
+    transform(chunk, _encoding, callback) {
+      size += chunk.length;
+      if (size > MAX_MEDIA_BYTES) {
+        callback(mediaError('The file is too large. The maximum size is 1 GB.', 413));
+        return;
+      }
+      callback(null, chunk);
+    },
+  });
+  try {
+    await pipeline(req, limiter, createWriteStream(tempPath, { flags: 'wx' }));
+    await fsp.rename(tempPath, finalPath);
+  } catch (err) {
+    await fsp.rm(tempPath, { force: true }).catch(() => {});
+    throw err;
+  }
+  sendJson(res, 200, {
+    ok: true,
+    id,
+    name: originalName,
+    url: `/api/media/${id}`,
+    size,
+    type: MEDIA_TYPES[ext] || req.headers['content-type'] || 'application/octet-stream',
+    kind,
+  });
+}
+
+async function serveMedia(req, res, pathname) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  let name = '';
+  try {
+    name = decodeURIComponent(pathname.slice('/api/media/'.length));
+  } catch {
+    mediaError('Not found.', 404);
+  }
+  if (!/^[a-f0-9]{16}\.[a-z0-9]{2,5}$/.test(name)) {
+    sendJson(res, 404, { error: 'Not found.' });
+    return;
+  }
+  const filePath = path.join(mediaDir, name);
+  let stat;
+  try {
+    stat = await fsp.stat(filePath);
+  } catch {
+    sendJson(res, 404, { error: 'Not found.' });
+    return;
+  }
+  if (!stat.isFile()) {
+    sendJson(res, 404, { error: 'Not found.' });
+    return;
+  }
+  const ext = path.extname(filePath).slice(1).toLowerCase();
+  const headers = {
+    'Content-Type': MEDIA_TYPES[ext] || 'application/octet-stream',
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'public, max-age=31536000, immutable',
+    'Access-Control-Allow-Origin': '*',
+  };
+  let start = 0;
+  let end = Math.max(0, stat.size - 1);
+  let status = 200;
+  const range = req.headers.range;
+  if (typeof range === 'string' && range) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+    if (!match) {
+      res.writeHead(416, { ...headers, 'Content-Range': `bytes */${stat.size}` });
+      res.end();
+      return;
+    }
+    if (match[1] === '' && match[2] !== '') {
+      start = Math.max(0, stat.size - Number(match[2]));
+    } else {
+      start = Number(match[1]);
+      if (match[2] !== '') end = Math.min(stat.size - 1, Number(match[2]));
+    }
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= stat.size) {
+      res.writeHead(416, { ...headers, 'Content-Range': `bytes */${stat.size}` });
+      res.end();
+      return;
+    }
+    status = 206;
+    headers['Content-Range'] = `bytes ${start}-${end}/${stat.size}`;
+  }
+  headers['Content-Length'] = stat.size === 0 ? 0 : end - start + 1;
+  res.writeHead(status, headers);
+  if (req.method === 'HEAD' || stat.size === 0) {
+    res.end();
+    return;
+  }
+  const stream = createReadStream(filePath, { start, end });
+  stream.on('error', () => res.destroy());
+  stream.pipe(res);
+}
+
 async function serveFile(req, res, filePath) {
   let data;
   try {
@@ -196,6 +339,62 @@ async function serveStatic(req, res, pathname) {
 async function handleApi(req, res, pathname) {
   if (pathname === '/api/health' && req.method === 'GET') {
     sendJson(res, 200, { ok: true, app: 'veena' });
+    return;
+  }
+
+  if (pathname === '/api/playback') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (req.method === 'GET') {
+      sendJson(res, 200, { playback: playbackReport });
+      return;
+    }
+    if (req.method === 'POST') {
+      const body = await readJson(req, 64 * 1024);
+      const itemId = String(body?.itemId || '').slice(0, 240);
+      const num = (value, max) => {
+        const n = Number(value);
+        return Number.isFinite(n) ? Math.max(0, Math.min(max, n)) : 0;
+      };
+      playbackReport = itemId
+        ? {
+            itemId,
+            position: num(body?.position, 86400),
+            duration: num(body?.duration, 86400),
+            playing: Boolean(body?.playing),
+            updatedAt: Date.now(),
+          }
+        : null;
+      sendJson(res, 200, { ok: true, playback: playbackReport });
+      return;
+    }
+    sendJson(res, 405, { error: 'Method not allowed.' });
+    return;
+  }
+
+  if (pathname === '/api/media' && req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+    });
+    res.end();
+    return;
+  }
+
+  if (pathname === '/api/media' && req.method === 'POST') {
+    await handleMediaUpload(req, res);
+    return;
+  }
+
+  if (pathname.startsWith('/api/media/') && (req.method === 'GET' || req.method === 'HEAD')) {
+    await serveMedia(req, res, pathname);
     return;
   }
 

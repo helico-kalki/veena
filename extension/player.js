@@ -17,6 +17,7 @@ import {
   getServerInfo,
   testServer,
   saveServerConfig,
+  uploadMediaFile,
 } from './ui-shared.js';
 
 if (globalThis.browser && !globalThis.chrome) globalThis.chrome = globalThis.browser;
@@ -74,6 +75,8 @@ let advancing = false;
 let endedKey = null;
 let videoOverride = null; // { itemId, show } — per-track video/artwork choice
 let nearEndCount = 0;
+let lastProgressReportAt = 0;
+let playRetryTimers = [];
 
 // Playback position saved across page reloads/app restarts. It is resumed once
 // for the same item so a reload does not restart the track from zero.
@@ -87,12 +90,26 @@ let endTimerAt = 0;
 let endTimerItem = null;
 
 let ytFrame = null;
+let ytPlayerState = null; // last YouTube player state: 1 = playing, 3 = buffering, 5 = cued
+let ytWidgetSeq = 0;
+const ytListenTimers = new Map();
+const ytFrameActivity = new WeakMap();
+let ytHealthTimer = null;
+let ytRebuildKey = '';
+let ytRebuildCount = 0;
+let ytPip = null; // { win, frame, mainFrame, itemId, relay, onHide } while a YouTube video plays in PiP
 let scFrame = null;
 let scReady = false;
 let scListenersSent = false;
 let scPendingSeek = null;
+let ytLastProgressAt = 0;
+let scLastProgressAt = 0;
 let spFrame = null;
 let spReady = false;
+let spLastProgressAt = 0;
+let spPlaybackPaused = null;
+let playStallTicks = 0;
+let playBlockedHintKey = '';
 let playSession = null; // { itemId, playIdPromise, lastPos, listened, lastSent }
 
 // Next-track preload (one item ahead). Frames live in their final hosts so
@@ -192,6 +209,18 @@ let groupPickerPlaylistId = null;
 let groupPickerGroupId = null;
 let serverInfo = null;
 let settingsServerMode = 'local';
+let mediaBaseUrl = /^https?:$/.test(location.protocol) ? location.origin : '';
+
+// Picture-in-picture is a per-browser preference. It is on by default.
+const PIP_STORE_KEY = 'veena_pip_enabled';
+function loadPipEnabled() {
+  try {
+    return localStorage.getItem(PIP_STORE_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+let pipEnabled = loadPipEnabled();
 let installPrompt = null;
 window.addEventListener('beforeinstallprompt', (event) => {
   event.preventDefault();
@@ -253,14 +282,34 @@ const OFFLINE_DB = 'veena_offline_v1';
 const OFFLINE_STORE = 'media';
 const offlineUrlCache = new Map(); // key -> blob object URL
 let offlineDbPromise = null;
+// Local-only extension files use this placeholder origin. Their data lives in
+// IndexedDB, and the track is marked offline so playback uses the blob URL.
+const LOCAL_MEDIA_PREFIX = 'https://local-media.veena/';
 
 function offlineKey(item) {
   return `${item.source}:${item.id}`;
 }
 
+function isLocalMediaItem(item) {
+  const raw = String(item?.playUrl || item?.url || '');
+  return raw.startsWith(LOCAL_MEDIA_PREFIX);
+}
+
+// Turn a server media path such as /api/media/<id> into a full URL. Extension
+// pages run on chrome-extension://, so they use the connected server URL.
+function mediaAbsoluteUrl(value) {
+  const raw = String(value || '');
+  if (/^https?:\/\//i.test(raw)) return raw;
+  if (!raw.startsWith('/api/media/')) return '';
+  let base = mediaBaseUrl;
+  if (!base && serverInfo?.enabled && serverInfo?.url) base = String(serverInfo.url);
+  base = String(base || '').replace(/\/+$/, '');
+  return /^https?:\/\//i.test(base) ? `${base}${raw}` : '';
+}
+
 function offlineSourceUrl(item) {
-  const url = item?.playUrl || item?.url || '';
-  return /^https?:\/\//i.test(String(url)) ? String(url) : '';
+  if (isLocalMediaItem(item)) return '';
+  return mediaAbsoluteUrl(item?.playUrl || item?.url || '');
 }
 
 function offlineEligible(item) {
@@ -478,7 +527,7 @@ function eqHtml(playing) {
 
 function setupStaticIcons() {
   $('brand-logo').innerHTML = LOGO_SVG;
-  $('btn-open-settings').innerHTML = icon('settings');
+  $('btn-open-settings').innerHTML = `${icon('settings')}<span>Settings</span>`;
   $('btn-hide-sidebar').innerHTML = icon('panelLeft');
   $('btn-hide-queue').innerHTML = icon('panelRight');
   $('btn-show-sidebar').innerHTML = icon('panelLeft');
@@ -499,11 +548,13 @@ function setupStaticIcons() {
   $('more-recap-icon').innerHTML = icon('rewind');
   $('more-export-icon').innerHTML = icon('download');
   $('more-import-icon').innerHTML = icon('upload');
+  $('more-add-files-icon').innerHTML = icon('upload');
+  $('btn-add-files').innerHTML = `${icon('upload')}<span>Add files</span>`;
+  $('btn-pip').innerHTML = icon('pip');
   $('more-install-icon').innerHTML = icon('download');
   $('more-server-icon').innerHTML = icon('server');
   $('more-settings-icon').innerHTML = icon('settings');
   if (window.VeenaNative) {
-    if ($('more-server')) $('more-server').hidden = true;
     if ($('more-install')) $('more-install').hidden = true;
   }
   $('settings-close').innerHTML = icon('x');
@@ -529,8 +580,8 @@ function setupStaticIcons() {
   $('btn-clear-queue').innerHTML = `${icon('trash')}<span>Clear queue</span>`;
   $('btn-preload').innerHTML = icon('bolt');
   $('btn-playlist-picture').innerHTML = icon('image');
-  $('btn-export-data').innerHTML = `${icon('download')}<span>Export data</span>`;
-  $('btn-import-data').innerHTML = `${icon('upload')}<span>Import data</span>`;
+  $('btn-export-data').innerHTML = `${icon('download')}<span>Export</span>`;
+  $('btn-import-data').innerHTML = `${icon('upload')}<span>Import</span>`;
   $('picture-choose').innerHTML = `${icon('image')}<span>Choose image…</span>`;
   $('picture-remove').innerHTML = `${icon('trash')}<span>Remove picture</span>`;
 }
@@ -614,7 +665,7 @@ function groupHtml(group, byIndex, groupById, playlists, topIds) {
   const nested = !topIds.has(group.id);
   const count = members.length;
   return `<div class="side-group${collapsed ? ' collapsed' : ''}${nested ? ' nested' : ''}" data-group-id="${esc(group.id)}" data-token="group:${esc(group.id)}">
-    <div class="side-group-head" data-group-id="${esc(group.id)}" draggable="true" title="Drag to reorder · drop playlists or groups here">
+    <div class="side-group-head" data-group-id="${esc(group.id)}" draggable="true" title="Drag to reorder · drop playlists or groups here to move them inside">
       <span class="side-group-grip" aria-hidden="true">${icon('grip')}</span>
       <button class="side-group-toggle" type="button" data-action="group-toggle" aria-expanded="${collapsed ? 'false' : 'true'}" title="${collapsed ? 'Expand group' : 'Collapse group'}" aria-label="${collapsed ? 'Expand group' : 'Collapse group'}">${icon('chevron')}</button>
       <span class="side-group-icon">${icon('folder')}</span>
@@ -694,6 +745,7 @@ function renderHeroInfo() {
   const link = $('open-original');
 
   const toggleBtn = $('btn-video-toggle');
+  const pipBtn = $('btn-pip');
   const fsBtn = $('btn-fullscreen');
   const hero = $('hero');
 
@@ -703,6 +755,8 @@ function renderHeroInfo() {
     $('now-artist').textContent = 'Pick a track from your playlist or press Shuffle play.';
     link.hidden = true;
     toggleBtn.hidden = true;
+    pipBtn.hidden = true;
+    pipBtn.innerHTML = '';
     fsBtn.hidden = true;
     fsBtn.innerHTML = '';
     img.hidden = true;
@@ -765,6 +819,26 @@ function renderHeroInfo() {
   } else {
     fsBtn.hidden = true;
     fsBtn.innerHTML = '';
+  }
+
+  const canPip = Boolean(
+    pipEnabled && isLoaded && (
+      (engine === 'direct' && item.kind === 'video' && pipSupported()) ||
+      (engine === 'youtube' && youtubePipSupported())
+    )
+  );
+  if (canPip) {
+    const inPip = engine === 'youtube'
+      ? Boolean(ytPip && ytPip.itemId === item.id)
+      : document.pictureInPictureElement === directEl();
+    pipBtn.hidden = false;
+    pipBtn.innerHTML = icon('pip');
+    pipBtn.title = inPip ? 'Exit picture-in-picture' : 'Picture-in-picture';
+    pipBtn.setAttribute('aria-label', pipBtn.title);
+    pipBtn.setAttribute('aria-pressed', inPip ? 'true' : 'false');
+  } else {
+    pipBtn.hidden = true;
+    pipBtn.innerHTML = '';
   }
 
   const openLabel = openOnLabel(item);
@@ -1171,6 +1245,7 @@ function updateProgressUi() {
   );
   savePlaybackPosition();
   scheduleEndTimer();
+  reportPlaybackProgress();
 }
 
 function renderAll() {
@@ -1308,8 +1383,14 @@ function shouldShowVideo(item) {
 }
 
 function destroyYouTube() {
+  teardownYtPip();
+  clearTimeout(ytHealthTimer);
+  ytHealthTimer = null;
+  ytPlayerState = null;
+  ytLastProgressAt = 0;
   if (ytFrame) {
     const frame = ytFrame;
+    stopYtListening(frame);
     ytFrame = null;
     frame.onload = null;
     try {
@@ -1322,6 +1403,7 @@ function destroyYouTube() {
 }
 
 function destroySoundCloud() {
+  scLastProgressAt = 0;
   if (scFrame) {
     const frame = scFrame;
     scFrame = null;
@@ -1339,10 +1421,17 @@ function destroySoundCloud() {
 }
 
 // ---- YouTube embed (postMessage API, no remote script) ----
+function ytWidgetIdOf(frame) {
+  return (frame && frame.dataset && frame.dataset.veenaYtWidget) || 'veena-yt';
+}
+
 function ytSendTo(frame, func, args = []) {
   if (!frame || !frame.contentWindow) return;
   try {
-    frame.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args }), YT_ORIGIN);
+    frame.contentWindow.postMessage(
+      JSON.stringify({ event: 'command', func, args, id: ytWidgetIdOf(frame), channel: 'widget' }),
+      YT_ORIGIN
+    );
   } catch {
     // ignore
   }
@@ -1356,7 +1445,7 @@ function ytListenTo(frame) {
   if (!frame || !frame.contentWindow) return;
   try {
     frame.contentWindow.postMessage(
-      JSON.stringify({ event: 'listening', id: 'veena-yt', channel: 'widget' }),
+      JSON.stringify({ event: 'listening', id: ytWidgetIdOf(frame), channel: 'widget' }),
       YT_ORIGIN
     );
   } catch {
@@ -1364,28 +1453,70 @@ function ytListenTo(frame) {
   }
 }
 
+function stopYtListening(frame) {
+  const timer = ytListenTimers.get(frame);
+  if (timer) {
+    clearInterval(timer);
+    ytListenTimers.delete(frame);
+  }
+}
+
+// The embed only answers after a listening handshake arrives. Send it again
+// until the frame answers, like the official IFrame API does.
+function startYtListening(frame) {
+  if (!frame) return;
+  stopYtListening(frame);
+  ytListenTo(frame);
+  let tries = 0;
+  const timer = setInterval(() => {
+    tries += 1;
+    if (!frame.isConnected || tries > 120) {
+      stopYtListening(frame);
+      return;
+    }
+    const isCurrent = frame === ytFrame;
+    const isPreload = preload.engine === 'youtube' && preload.frame === frame;
+    if (!isCurrent && !isPreload) {
+      stopYtListening(frame);
+      return;
+    }
+    ytListenTo(frame);
+  }, 250);
+  ytListenTimers.set(frame, timer);
+}
+
 function ytListen() {
   ytListenTo(ytFrame);
 }
 
-function buildYouTubeFrame(item, isPreload) {
+function buildYouTubeFrame(item, isPreload, opts = {}) {
   const iframe = document.createElement('iframe');
+  ytFrameActivity.set(iframe, { createdAt: Date.now(), count: 0 });
   iframe.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture; fullscreen');
   iframe.setAttribute('allowfullscreen', '');
   iframe.setAttribute('frameborder', '0');
   iframe.title = item.title || 'YouTube player';
+  const widgetId = `veena-${++ytWidgetSeq}`;
+  iframe.dataset.veenaYtWidget = widgetId;
   const params = new URLSearchParams({
     enablejsapi: '1',
     autoplay: '0',
-    controls: '0',
+    controls: opts.controls ? '1' : '0',
     rel: '0',
     playsinline: '1',
     modestbranding: '1',
     iv_load_policy: '3',
-    disablekb: '1',
+    disablekb: opts.controls ? '0' : '1',
     fs: '0',
     origin: location.origin,
+    // Match the official IFrame API URL. YouTube ignores play commands from
+    // plain enablejsapi embeds more often without these widget parameters.
+    widgetid: widgetId,
+    forigin: `${location.origin}/`,
+    aoriginsup: '1',
+    vf: '6',
   });
+  if (opts.start > 0) params.set('start', String(Math.max(0, Math.floor(opts.start))));
   if (isPreload) {
     iframe.className = 'preload';
     params.set('mute', '1');
@@ -1395,7 +1526,7 @@ function buildYouTubeFrame(item, isPreload) {
     const isCurrent = ytFrame === iframe;
     const isPre = preload.engine === 'youtube' && preload.frame === iframe;
     if (!isCurrent && !isPre) return;
-    ytListenTo(iframe);
+    startYtListening(iframe);
     if (isCurrent) {
       ytSendTo(iframe, 'setVolume', [Math.round(effectiveVolume() * 100)]);
       ytSendTo(iframe, effectiveVolume() <= 0 ? 'mute' : 'unMute');
@@ -1409,27 +1540,56 @@ function buildYouTubeFrame(item, isPreload) {
 function createYouTube(item, autoplay) {
   destroyYouTube();
   currentEngine = 'youtube';
+  ytPlayerState = null;
+  ytLastProgressAt = 0;
   const iframe = buildYouTubeFrame(item, false);
   ytFrame = iframe;
   $('video-holder').appendChild(iframe);
+  startYtListening(iframe);
+  clearTimeout(ytHealthTimer);
+  ytHealthTimer = setTimeout(() => {
+    ytHealthTimer = null;
+    const cur = getCurrentItem();
+    if (!cur || loadedKey !== cur.item.id || !ytFrame) return;
+    if (maybeRebuildYouTube(cur)) return;
+  }, 3200);
 }
 
 function adoptYouTube(item, p) {
   currentEngine = 'youtube';
   ytFrame = p.frame;
+  ytPlayerState = null;
+  ytLastProgressAt = 0;
   ytFrame.classList.remove('preload');
+  if (!p.ready) startYtListening(ytFrame);
   if (p.ready) {
     ytListenTo(ytFrame);
     ytSendTo(ytFrame, 'setVolume', [Math.round(effectiveVolume() * 100)]);
     ytSendTo(ytFrame, effectiveVolume() <= 0 ? 'mute' : 'unMute');
     const resumeAt = takePendingResumeSeek();
     if (resumeAt > 0) ytSendTo(ytFrame, 'seekTo', [resumeAt, true]);
-    if (state?.queue?.isPlaying) ytSendTo(ytFrame, 'playVideo');
+    if (state?.queue?.isPlaying) {
+      ytSendTo(ytFrame, 'playVideo');
+      schedulePlayRetries();
+    }
   }
+}
+
+function notifyPlayBlocked(itemId) {
+  if (!itemId || playBlockedHintKey === itemId) return;
+  playBlockedHintKey = itemId;
+  showToast('Playback did not start. Click Play or click the page to allow audio.', 'error');
 }
 
 function handleYtPlayerState(info) {
   const st = typeof info === 'number' ? info : info && typeof info === 'object' ? info.playerState ?? info.state : null;
+  if (typeof st === 'number') {
+    ytPlayerState = st;
+    if (st === 1 || st === 3) {
+      playStallTicks = 0;
+      playBlockedHintKey = '';
+    }
+  }
   if (st === 0) handleTrackEnded();
 }
 
@@ -1445,6 +1605,17 @@ function onYouTubeMessage(ev) {
     return;
   }
   if (!data || typeof data !== 'object') return;
+  if (fromPreload || fromCurrent) {
+    const sourceFrame = fromPreload ? preload.frame : ytFrame;
+    const activity = sourceFrame && ytFrameActivity.get(sourceFrame);
+    if (activity) activity.count += 1;
+    if (fromPreload && data.event === 'readyToListen') {
+      ytListenTo(preload.frame);
+    }
+    if (data.event === 'initialDelivery' || data.event === 'onReady' || data.event === 'alreadyInitialized') {
+      stopYtListening(sourceFrame);
+    }
+  }
   if (fromPreload) {
     if (data.event === 'onReady') {
       if (preload.frame && preload.frame.contentWindow === ev.source) {
@@ -1460,7 +1631,12 @@ function onYouTubeMessage(ev) {
     return;
   }
   switch (data.event) {
+    case 'readyToListen':
+      ytListen();
+      break;
     case 'onReady':
+      ytPlayerState = -1;
+      playStallTicks = 0;
       ytListen();
       ytSendCommand('setVolume', [Math.round(effectiveVolume() * 100)]);
       ytSendCommand(effectiveVolume() <= 0 ? 'mute' : 'unMute');
@@ -1468,18 +1644,23 @@ function onYouTubeMessage(ev) {
         const resumeAt = takePendingResumeSeek();
         if (resumeAt > 0) ytSendCommand('seekTo', [resumeAt, true]);
       }
-      if (state?.queue?.isPlaying) ytSendCommand('playVideo');
+      if (state?.queue?.isPlaying) {
+        ytSendCommand('playVideo');
+        // Start retries from the ready event; the iframe may load after the
+        // state event that asked it to play (remote CLI play).
+        schedulePlayRetries();
+      }
       break;
     case 'onStateChange':
       handleYtPlayerState(data.info);
       break;
     case 'infoDelivery':
       if (data.info && typeof data.info === 'object') {
-        if (typeof data.info.playerState === 'number' && data.info.playerState === 0) {
-          handleTrackEnded();
-        }
+        if (typeof data.info.playerState === 'number') handleYtPlayerState(data.info);
         if (typeof data.info.currentTime === 'number') {
+          const prevPosition = position;
           position = data.info.currentTime;
+          if (state?.queue?.isPlaying && position > prevPosition + 0.05) ytLastProgressAt = Date.now();
           notePlaybackPosition(position);
         }
         if (typeof data.info.duration === 'number' && data.info.duration > 0) duration = data.info.duration;
@@ -1529,8 +1710,10 @@ function scOnReady() {
     scSend('seekTo', Math.round(scPendingSeek * 1000));
     scPendingSeek = null;
   }
-  if (state?.queue?.isPlaying) scSend('play');
-  else scSend('pause');
+  if (state?.queue?.isPlaying) {
+    scSend('play');
+    schedulePlayRetries();
+  } else scSend('pause');
 }
 
 function buildSoundCloudFrame(item, autoplay, isPreload) {
@@ -1562,6 +1745,7 @@ function createSoundCloud(item, autoplay) {
   currentEngine = 'soundcloud';
   scReady = false;
   scListenersSent = false;
+  scLastProgressAt = 0;
   const resumeAt = takePendingResumeSeek();
   scPendingSeek = resumeAt > 0 ? resumeAt : null;
   const iframe = buildSoundCloudFrame(item, autoplay, false);
@@ -1573,6 +1757,7 @@ function createSoundCloud(item, autoplay) {
 function adoptSoundCloud(item, p) {
   currentEngine = 'soundcloud';
   scFrame = p.frame;
+  scLastProgressAt = 0;
   scFrame.classList.remove('preload');
   scReady = Boolean(p.ready);
   scListenersSent = Boolean(p.ready);
@@ -1620,6 +1805,9 @@ function onSoundCloudMessage(ev) {
       scOnReady();
       break;
     case 'playProgress': {
+      scLastProgressAt = Date.now();
+      playStallTicks = 0;
+      playBlockedHintKey = '';
       const v = data.value || {};
       if (typeof v.currentPosition === 'number') {
         position = v.currentPosition / 1000;
@@ -1643,6 +1831,8 @@ function onSoundCloudMessage(ev) {
 
 // ---- Spotify embed (public embed iframe + postMessage) ----
 function destroySpotify() {
+  spLastProgressAt = 0;
+  spPlaybackPaused = null;
   if (spFrame) {
     const frame = spFrame;
     spFrame = null;
@@ -1680,6 +1870,8 @@ function createSpotify(item, autoplay) {
   destroySpotify();
   currentEngine = 'spotify';
   spReady = false;
+  spLastProgressAt = 0;
+  spPlaybackPaused = null;
   const iframe = buildSpotifyFrame(item, false);
   spFrame = iframe;
   $('spotify-holder').appendChild(iframe);
@@ -1693,10 +1885,15 @@ function applySpotifyResume() {
 function adoptSpotify(item, p) {
   currentEngine = 'spotify';
   spFrame = p.frame;
+  spLastProgressAt = 0;
+  spPlaybackPaused = null;
   spFrame.classList.remove('preload');
   spReady = Boolean(p.ready);
   if (spReady) applySpotifyResume();
-  if (spReady && state?.queue?.isPlaying) spSend('play');
+  if (spReady && state?.queue?.isPlaying) {
+    spSend('play');
+    schedulePlayRetries();
+  }
 }
 
 function handleSpotifyReady(role) {
@@ -1706,8 +1903,13 @@ function handleSpotifyReady(role) {
     return;
   }
   spReady = true;
+  spLastProgressAt = 0;
+  spPlaybackPaused = null;
   applySpotifyResume();
-  if (state?.queue?.isPlaying && !advancing) spSend('play');
+  if (state?.queue?.isPlaying && !advancing) {
+    spSend('play');
+    schedulePlayRetries();
+  }
 }
 
 function onSpotifyMessage(ev) {
@@ -1734,6 +1936,14 @@ function onSpotifyMessage(ev) {
   if (fromPreload) return;
   if (type === 'playback_update' && data.payload && typeof data.payload === 'object') {
     const p = data.payload;
+    spLastProgressAt = Date.now();
+    if (typeof p.isPaused === 'boolean') {
+      spPlaybackPaused = p.isPaused;
+      if (!p.isPaused) {
+        playStallTicks = 0;
+        playBlockedHintKey = '';
+      }
+    }
     if (typeof p.position === 'number' && Number.isFinite(p.position)) {
       position = Math.max(0, p.position / 1000);
     }
@@ -1800,6 +2010,7 @@ function clearPreload() {
   const p = preload;
   preload = { key: null, engine: null, itemId: null, frame: null, audio: null, ready: false };
   if (p.frame) {
+    stopYtListening(p.frame);
     try {
       p.frame.src = 'about:blank';
     } catch {
@@ -1848,6 +2059,7 @@ function preloadNextTarget(target) {
     const frame = buildYouTubeFrame(item, true);
     $('video-holder').appendChild(frame);
     preload = { key, engine, itemId: item.id, frame, audio: null, ready: false };
+    startYtListening(frame);
   } else if (engine === 'soundcloud') {
     if (!/^https?:\/\//.test(item.url || '')) return;
     const frame = buildSoundCloudFrame(item, false, true);
@@ -1859,8 +2071,8 @@ function preloadNextTarget(target) {
     $('spotify-holder').appendChild(frame);
     preload = { key, engine, itemId: item.id, frame, audio: null, ready: false };
   } else {
-    const url = item.playUrl || item.url;
-    if (!/^https?:\/\//.test(url || '')) return;
+    const url = mediaAbsoluteUrl(item.playUrl || item.url);
+    if (!url) return;
     const audio = document.createElement('audio');
     audio.preload = 'auto';
     audio.className = 'preload';
@@ -1984,6 +2196,202 @@ function toggleFullscreen() {
   }
 }
 
+function pipSupported() {
+  return Boolean(
+    typeof document !== 'undefined' &&
+      document.pictureInPictureEnabled &&
+      typeof HTMLVideoElement !== 'undefined' &&
+      'requestPictureInPicture' in HTMLVideoElement.prototype
+  );
+}
+
+function documentPipSupported() {
+  return Boolean(
+    typeof window !== 'undefined' &&
+      window.documentPictureInPicture &&
+      typeof window.documentPictureInPicture.requestWindow === 'function'
+  );
+}
+
+// The Electron app opens a small always-on-top window for YouTube PiP.
+function youtubePipSupported() {
+  return Boolean(window.VeenaDesktop) || documentPipSupported();
+}
+
+async function requestYouTubePipWindow(width, height) {
+  if (window.VeenaDesktop) {
+    const win = window.open('', 'veena-youtube-pip', `popup=yes,width=${width},height=${height}`);
+    if (!win) throw new Error('The picture-in-picture window could not open.');
+    return win;
+  }
+  if (!documentPipSupported()) throw new Error('Picture-in-picture is not supported.');
+  return window.documentPictureInPicture.requestWindow({ width, height });
+}
+
+// Remove the YouTube PiP window without changing the main player.
+function teardownYtPip() {
+  const pip = ytPip;
+  if (!pip) return null;
+  ytPip = null;
+  try {
+    pip.win.removeEventListener('message', pip.relay);
+    pip.win.removeEventListener('pagehide', pip.onHide);
+  } catch {
+    // The window was already closed.
+  }
+  try {
+    pip.frame?.remove();
+  } catch {
+    // The frame was already removed.
+  }
+  try {
+    if (!pip.win.closed) pip.win.close();
+  } catch {
+    // The window was already closed.
+  }
+  if (ytFrame === pip.frame) {
+    ytFrame = pip.mainFrame || null;
+    ytPlayerState = null;
+  }
+  return pip;
+}
+
+// Close the YouTube PiP window and continue in the main player.
+function closeYtPip() {
+  const pip = ytPip;
+  if (!pip) return;
+  const sameTrack = loadedKey === pip.itemId && currentEngine === 'youtube' && pip.mainFrame?.isConnected;
+  teardownYtPip();
+  if (sameTrack) {
+    ytListenTo(pip.mainFrame);
+    const pos = Math.max(0, Number(position) || 0);
+    if (pos > 0.5) ytSendCommand('seekTo', [pos, true]);
+    ytSendCommand(state?.queue?.isPlaying ? 'playVideo' : 'pauseVideo');
+  }
+  if (state) renderHeroInfo();
+}
+
+async function openYouTubePip() {
+  const item = getCurrentItem()?.item;
+  if (!item || currentEngine !== 'youtube' || !ytFrame || loadedKey !== item.id) {
+    throw new Error('No YouTube video is loaded.');
+  }
+  if (!youtubePipSupported()) throw new Error('Picture-in-picture is not supported.');
+  if (ytPip) return;
+  const mainFrame = ytFrame;
+  const win = await requestYouTubePipWindow(480, 270);
+  if (!ytFrame || ytFrame !== mainFrame || currentEngine !== 'youtube' || loadedKey !== item.id) {
+    try {
+      win.close();
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  const doc = win.document;
+  try {
+    doc.title = `Veena — ${item.title || 'Picture-in-picture'}`;
+  } catch {
+    // ignore
+  }
+  doc.documentElement.style.cssText = 'margin:0;width:100%;height:100%;background:#000;overflow:hidden';
+  doc.body.style.cssText = 'margin:0;width:100%;height:100%;background:#000;overflow:hidden';
+  const style = doc.createElement('style');
+  style.textContent = 'html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden}iframe{display:block;width:100%;height:100%;border:0;background:#000}';
+  doc.head.appendChild(style);
+  const pipFrame = buildYouTubeFrame(item, false, { controls: true, start: position });
+  const relay = (ev) => {
+    if (!ytPip || ytPip.win !== win || ev.source !== ytPip.frame.contentWindow) return;
+    onYouTubeMessage({ source: ev.source, origin: ev.origin, data: ev.data });
+  };
+  const pip = { win, frame: pipFrame, mainFrame, itemId: item.id, relay, onHide: null };
+  pip.onHide = () => {
+    if (ytPip === pip) closeYtPip();
+  };
+  win.addEventListener('message', relay);
+  win.addEventListener('pagehide', pip.onHide);
+  ytPip = pip;
+  ytFrame = pipFrame;
+  doc.body.appendChild(pipFrame);
+  startYtListening(pipFrame);
+  try {
+    ytSendTo(mainFrame, 'pauseVideo');
+  } catch {
+    // ignore
+  }
+  if (state) renderHeroInfo();
+}
+
+function setPipEnabled(enabled) {
+  pipEnabled = Boolean(enabled);
+  try {
+    localStorage.setItem(PIP_STORE_KEY, pipEnabled ? '1' : '0');
+  } catch {
+    // Ignore storage errors; the setting still applies to this page.
+  }
+  const media = directEl();
+  if (media) media.disablePictureInPicture = !pipEnabled;
+  if (!pipEnabled) {
+    if (ytPip) closeYtPip();
+    if (document.pictureInPictureElement && document.pictureInPictureElement === media) {
+      document.exitPictureInPicture().catch(() => {});
+    }
+  }
+  const sw = $('settings-pip');
+  if (sw) sw.setAttribute('aria-checked', pipEnabled ? 'true' : 'false');
+  if (state) renderHeroInfo();
+}
+
+async function togglePictureInPicture() {
+  if (!pipEnabled) {
+    showToast('Picture-in-picture is off in Settings.', 'error');
+    return;
+  }
+  if (currentEngine === 'youtube') {
+    if (ytPip) {
+      closeYtPip();
+      return;
+    }
+    if (!youtubePipSupported()) {
+      showToast('Picture-in-picture is not available in this browser.', 'error');
+      return;
+    }
+    if (!ytFrame || loadedKey == null) {
+      showToast('Start a YouTube video to use picture-in-picture.', 'error');
+      return;
+    }
+    try {
+      await openYouTubePip();
+    } catch {
+      showToast('Picture-in-picture is not available for this video.', 'error');
+    }
+    return;
+  }
+  if (!pipSupported()) {
+    showToast('Picture-in-picture is not available in this browser.', 'error');
+    return;
+  }
+  const media = directEl();
+  try {
+    if (document.pictureInPictureElement) {
+      await document.exitPictureInPicture();
+      return;
+    }
+    if (currentEngine !== 'direct' || loadedKey == null) {
+      showToast('Start a video track to use picture-in-picture.', 'error');
+      return;
+    }
+    const cur = getCurrentItem();
+    if (cur && !shouldShowVideo(cur.item)) {
+      videoOverride = { itemId: cur.item.id, show: true };
+      renderHeroInfo();
+    }
+    await media.requestPictureInPicture();
+  } catch {
+    showToast('Picture-in-picture is not available for this video.', 'error');
+  }
+}
+
 // ---- Direct media element ----
 function createDirect(item, autoplay) {
   destroyYouTube();
@@ -1993,6 +2401,7 @@ function createDirect(item, autoplay) {
   const media = directEl();
   $('video-holder').appendChild(media);
   media.controls = false;
+  media.disablePictureInPicture = !pipEnabled;
   media.volume = Math.max(0, Math.min(1, volume));
   media.muted = muted;
   const token = item.id;
@@ -2004,7 +2413,8 @@ function createDirect(item, autoplay) {
       if (!autoplay) return;
       media.play().catch(() => {
         // Autoplay can be blocked when the page was opened without a gesture.
-        if (state?.queue?.isPlaying) doOp('queue:setPlaying', { playing: false });
+        // Keep the queue playing and retry after a click, key press or timer.
+        if (state?.queue?.isPlaying) notifyPlayBlocked(token);
       });
     };
     const resumeAt = takePendingResumeSeek();
@@ -2029,7 +2439,7 @@ function createDirect(item, autoplay) {
       playNow();
     }
   };
-  const fallback = item.playUrl || item.url;
+  const fallback = isLocalMediaItem(item) ? '' : mediaAbsoluteUrl(item.playUrl || item.url);
   if (item.offline) {
     offlineObjectUrl(item)
       .then((cached) => start(cached || fallback))
@@ -2046,6 +2456,8 @@ function loadItem(item, autoPlay) {
   loadedKey = item.id;
   endedKey = null;
   nearEndCount = 0;
+  playStallTicks = 0;
+  playBlockedHintKey = '';
   clearEndTimer();
   let startAt = 0;
   if (resumeCandidate) {
@@ -2241,9 +2653,62 @@ async function handleTrackEnded() {
   }
 }
 
+function clearPlayRetries() {
+  for (const timer of playRetryTimers) clearTimeout(timer);
+  playRetryTimers = [];
+}
+
+// Remote controls (CLI, second tab) can set the queue to playing before an
+// iframe engine has finished loading and is ready for commands. Retry the
+// start a few times so playback begins without another state change.
+function schedulePlayRetries() {
+  clearPlayRetries();
+  if (!state?.queue?.isPlaying || !loadedKey) return;
+  const key = loadedKey;
+  for (const delay of [300, 700, 1400, 2400, 4000, 6500]) {
+    const timer = setTimeout(() => {
+      if (!state?.queue?.isPlaying || loadedKey !== key || advancing) return;
+      if (currentEngine === 'direct') {
+        const media = directEl();
+        if (media && !media.paused) return;
+      }
+      playEngine();
+    }, delay);
+    playRetryTimers.push(timer);
+  }
+}
+
+function reportPlaybackProgress(force = false) {
+  if (!mediaBaseUrl || !/^https?:\/\//i.test(mediaBaseUrl)) return;
+  if (seeking) return;
+  const cur = getCurrentItem();
+  const itemId = cur?.item?.id || '';
+  const now = Date.now();
+  if (!force && now - lastProgressReportAt < 900) return;
+  lastProgressReportAt = now;
+  const payload = {
+    itemId,
+    position: itemId ? Math.max(0, Number(position) || 0) : 0,
+    duration: itemId ? Math.max(0, Number(duration) || Number(cur.item.duration) || 0) : 0,
+    playing: Boolean(itemId && state?.queue?.isPlaying),
+  };
+  try {
+    fetch(`${mediaBaseUrl}/api/playback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    // Progress reporting is optional.
+  }
+}
+
 function syncPlayback() {
+  playStallTicks = 0;
   const cur = getCurrentItem();
   if (!cur) {
+    clearPlayRetries();
     if (loadedKey || currentEngine || preload.itemId) {
       endPlaySession(false);
       clearPreload();
@@ -2271,7 +2736,9 @@ function syncPlayback() {
       updateProgressUi();
       renderHeroControls();
     }
+    clearPlayRetries();
     updateDocumentTitle();
+    reportPlaybackProgress(true);
     return;
   }
   const item = cur.item;
@@ -2285,9 +2752,12 @@ function syncPlayback() {
     pauseEngine();
     progressPlaySession();
   }
+  if (playing) schedulePlayRetries();
+  else clearPlayRetries();
   scheduleEndTimer();
   scheduleAutoPreload(50);
   updateDocumentTitle();
+  reportPlaybackProgress(true);
 }
 
 function updateDocumentTitle() {
@@ -2743,6 +3213,8 @@ function syncSettingsControls(appearance) {
   $('settings-ui-size-value').textContent = `${a.uiSize}%`;
   syncSizeSlider(a.uiSize);
   syncFontControl(a.font);
+  const pipSwitch = $('settings-pip');
+  if (pipSwitch) pipSwitch.setAttribute('aria-checked', pipEnabled ? 'true' : 'false');
   closeColorPicker();
   closeFontMenu();
 }
@@ -2762,13 +3234,48 @@ const saveAppearance = debounce(async () => {
   }
 }, 180);
 
+function updateMediaBase() {
+  if (serverInfo?.platform === 'extension') {
+    mediaBaseUrl = serverInfo.enabled && serverInfo.url ? String(serverInfo.url).replace(/\/+$/, '') : '';
+  } else {
+    mediaBaseUrl = /^https?:$/.test(location.protocol) ? location.origin : '';
+  }
+}
+
+function savedServerList() {
+  const list = serverInfo?.servers;
+  return Array.isArray(list) ? list.filter((u) => typeof u === 'string' && u) : [];
+}
+
+function renderServerSaved() {
+  const savedEl = $('server-saved-list');
+  if (!savedEl) return;
+  const servers = savedServerList();
+  const current = serverInfo?.enabled ? String(serverInfo.url || '').replace(/\/+$/, '') : '';
+  if (!servers.length) {
+    savedEl.hidden = true;
+    savedEl.innerHTML = '';
+    return;
+  }
+  savedEl.hidden = false;
+  savedEl.innerHTML =
+    '<span class="server-saved-label">Saved servers</span>' +
+    servers
+      .map((url) => {
+        const active = Boolean(current) && url.replace(/\/+$/, '') === current;
+        return `<button type="button" class="server-saved-btn${active ? ' active' : ''}" data-server-url="${esc(url)}" title="${esc(url)}">${icon('server')}<span class="server-saved-url">${esc(url)}</span>${active ? '<span class="server-saved-check">Active</span>' : ''}</button>`;
+      })
+      .join('');
+}
+
 function setServerModeUi(mode, focus = false) {
   settingsServerMode = mode === 'server' ? 'server' : 'local';
+  const localAvailable = serverInfo?.localAvailable !== false;
   for (const btn of document.querySelectorAll('#server-mode [data-server-mode]')) {
     btn.setAttribute('aria-pressed', btn.dataset.serverMode === settingsServerMode ? 'true' : 'false');
   }
   const row = $('server-url-row');
-  if (row) row.hidden = settingsServerMode !== 'server';
+  if (row) row.hidden = !localAvailable || settingsServerMode !== 'server';
   if (focus && settingsServerMode === 'server') {
     const input = $('settings-server-url');
     input?.focus({ preventScroll: true });
@@ -2782,30 +3289,51 @@ async function refreshServerControls() {
   const hint = $('settings-server-hint');
   const status = $('settings-server-status');
   const input = $('settings-server-url');
-  if (!modeWrap || !urlRow || !status) return;
+  const savedEl = $('server-saved-list');
+  if (!urlRow || !status) return;
   try {
     serverInfo = await getServerInfo();
   } catch (err) {
-    serverInfo = { platform: 'extension', canChange: true, enabled: false, url: '' };
+    serverInfo = { platform: 'extension', canChange: true, localAvailable: true, enabled: false, url: '', servers: [] };
   }
+  updateMediaBase();
   status.classList.remove('error', 'ok');
   if (!serverInfo.canChange) {
-    modeWrap.hidden = true;
+    if (modeWrap) modeWrap.hidden = true;
     urlRow.hidden = true;
+    if (savedEl) {
+      savedEl.hidden = true;
+      savedEl.innerHTML = '';
+    }
     if (hint) hint.textContent = 'Using this Veena server';
     status.textContent = `This page runs on your Veena server${serverInfo.url ? ` (${serverInfo.url})` : ''}. No cloud server is needed. You can also use Veena locally in the browser extension without a server.`;
     return;
   }
-  modeWrap.hidden = false;
-  if (hint) hint.textContent = serverInfo.enabled ? 'Connected' : 'Optional — no server needed';
+  const platform = serverInfo.platform || 'extension';
+  const localAvailable = serverInfo.localAvailable !== false;
+  if (modeWrap) modeWrap.hidden = !localAvailable;
   if (input) input.value = serverInfo.url || '';
   setServerModeUi(serverInfo.enabled ? 'server' : 'local');
-  if (serverInfo.enabled) {
+  if (!localAvailable) urlRow.hidden = false;
+  if (hint) {
+    if (platform === 'extension') hint.textContent = serverInfo.enabled ? 'Connected' : 'Optional — no server needed';
+    else if (!localAvailable) hint.textContent = 'Connected';
+    else hint.textContent = serverInfo.enabled ? 'Connected' : 'Using local server';
+  }
+  if (!localAvailable) {
+    status.textContent = `Connected to ${serverInfo.url}. Your playlists come from this server. Enter another server address to change it.`;
+    status.classList.add('ok');
+  } else if (serverInfo.enabled) {
     status.textContent = `Connected to ${serverInfo.url}. Your playlists come from this server.`;
     status.classList.add('ok');
-  } else {
+  } else if (platform === 'extension') {
     status.textContent = 'You do not need a server. Veena runs locally in this browser. Connect a server to share your library between devices.';
+  } else {
+    const localUrl = serverInfo.localUrl || window.location.origin;
+    status.textContent = `Using the local Veena server (${localUrl}). Connect a server to share your library between devices.`;
+    status.classList.add('ok');
   }
+  renderServerSaved();
 }
 
 async function connectServerFromSettings() {
@@ -2832,12 +3360,19 @@ async function connectServerFromSettings() {
     const tested = await testServer(rawUrl);
     const res = await saveServerConfig({ enabled: true, url: tested?.url || rawUrl });
     const url = res?.url || tested?.url || rawUrl;
-    serverInfo = { ...(serverInfo || { canChange: true, localAvailable: true }), enabled: true, url };
+    serverInfo = {
+      ...(serverInfo || { canChange: true, localAvailable: true }),
+      enabled: true,
+      url,
+      servers: Array.isArray(res?.servers) ? res.servers : serverInfo?.servers || [],
+    };
+    updateMediaBase();
     input.value = url;
     const hint = $('settings-server-hint');
     if (hint) hint.textContent = 'Connected';
     status.textContent = `Connected to ${url}. Your playlists come from this server.`;
     status.classList.add('ok');
+    renderServerSaved();
     try {
       const snap = await coreCall('snapshot');
       if (snap?.state) applyState(snap.state);
@@ -2862,20 +3397,37 @@ async function useLocalServerFromSettings() {
   const oldUrl = serverInfo?.url || $('settings-server-url')?.value.trim() || '';
   try {
     const res = await saveServerConfig({ enabled: false, url: oldUrl });
-    serverInfo = { ...(serverInfo || { canChange: true, localAvailable: true }), enabled: false, url: res?.url || oldUrl };
+    serverInfo = {
+      ...(serverInfo || { canChange: true, localAvailable: true }),
+      enabled: false,
+      url: res?.url ?? oldUrl,
+      servers: Array.isArray(res?.servers) ? res.servers : serverInfo?.servers || [],
+    };
+    updateMediaBase();
     const hint = $('settings-server-hint');
-    if (hint) hint.textContent = 'Optional — no server needed';
-    if (status) {
-      status.textContent = 'You do not need a server. Veena runs locally in this browser. Connect a server to share your library between devices.';
-      status.classList.remove('error', 'ok');
+    if (serverInfo.platform === 'extension') {
+      if (hint) hint.textContent = 'Optional — no server needed';
+      if (status) {
+        status.textContent = 'You do not need a server. Veena runs locally in this browser. Connect a server to share your library between devices.';
+        status.classList.remove('error', 'ok');
+      }
+    } else {
+      if (hint) hint.textContent = 'Using local server';
+      if (status) {
+        const localUrl = serverInfo.localUrl || window.location.origin;
+        status.textContent = `Using the local Veena server (${localUrl}). Connect a server to share your library between devices.`;
+        status.classList.remove('error');
+        status.classList.add('ok');
+      }
     }
+    renderServerSaved();
     try {
       const snap = await coreCall('snapshot');
       if (snap?.state) applyState(snap.state);
     } catch {
       // The background also sends the local state.
     }
-    showToast('Using Veena locally on this device');
+    showToast(serverInfo.platform === 'extension' ? 'Using Veena locally on this device' : 'Using the local Veena server');
   } catch (err) {
     if (serverInfo?.enabled) setServerModeUi('server');
     if (status) {
@@ -4213,6 +4765,7 @@ function isAfterMidpoint(el, ev) {
 
 function clearDropIndicators(container) {
   container.querySelectorAll('.drop-before, .drop-after, .drop-target').forEach((el) => el.classList.remove('drop-before', 'drop-after', 'drop-target'));
+  container.classList.remove('drop-end');
 }
 
 function cleanupDrag(container) {
@@ -4341,6 +4894,61 @@ function sidebarTopLevelTokens(list) {
     .filter(Boolean);
 }
 
+function sidebarTopLevelElement(list, el) {
+  let cur = el;
+  while (cur && cur !== list) {
+    if (cur.parentElement === list) {
+      return cur.classList.contains('side-item') || cur.classList.contains('side-group') ? cur : null;
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+// Work out what a dragged group should do at the pointer position: nest inside
+// a group, reorder at the top level, or move to the end of the sidebar.
+function sidebarGroupDropTarget(list, ev, dragId) {
+  const groups = state?.playlistGroups || [];
+  const groupHead = ev.target.closest('.side-group-head');
+  if (groupHead) {
+    const targetGid = groupHead.dataset.groupId;
+    if (!targetGid || targetGid === dragId) return null;
+    if (groupHasDescendant(groups, dragId, targetGid)) return null;
+    return { kind: 'inside', targetGid, targetEl: groupHead };
+  }
+  const groupEl = ev.target.closest('.side-group');
+  if (groupEl) {
+    const targetGid = groupEl.dataset.groupId;
+    const topEl = sidebarTopLevelElement(list, groupEl);
+    if (!topEl) return null;
+    if (topEl === groupEl && targetGid !== dragId && !groupHasDescendant(groups, dragId, targetGid)) {
+      const itemsEl = groupEl.querySelector(':scope > .side-group-items');
+      const rect = (itemsEl || groupEl).getBoundingClientRect();
+      const band = rect.height >= 40 ? Math.min(16, rect.height * 0.18) : 0;
+      if (band > 0 && (ev.clientY <= rect.top + band || ev.clientY >= rect.bottom - band)) {
+        return {
+          kind: 'reorder',
+          targetEl: topEl,
+          after: ev.clientY > rect.top + rect.height / 2,
+        };
+      }
+    }
+    if (!targetGid || targetGid === dragId) return null;
+    if (groupHasDescendant(groups, dragId, targetGid)) return null;
+    if (groupHasDescendant(groups, targetGid, dragId)) return null;
+    return {
+      kind: 'inside',
+      targetGid,
+      targetEl: groupEl.querySelector(':scope > .side-group-head') || groupEl,
+    };
+  }
+  const topEl = sidebarTopLevelElement(list, ev.target);
+  if (topEl?.classList.contains('side-item')) {
+    return { kind: 'reorder', targetEl: topEl, after: isAfterMidpoint(topEl, ev) };
+  }
+  return { kind: 'end' };
+}
+
 function sidebarReorderedTokens(list, dragToken, targetEl, after) {
   if (!dragToken || !targetEl) return null;
   const targetToken = sidebarTopLevelToken(targetEl);
@@ -4391,39 +4999,22 @@ function initSidebarDnD() {
   list.addEventListener('dragover', (ev) => {
     if (!drag) return;
     if (drag.type === 'side-group') {
-      const groups = state?.playlistGroups || [];
-      const groupHead = ev.target.closest('.side-group-head');
-      if (groupHead) {
-        const targetGid = groupHead.dataset.groupId;
-        if (targetGid && targetGid !== drag.id && !groupHasDescendant(groups, drag.id, targetGid)) {
-          ev.preventDefault();
-          try {
-            ev.dataTransfer.dropEffect = 'move';
-          } catch {
-            // ignore
-          }
-          clearDropIndicators(list);
-          groupHead.classList.add('drop-target');
-          return;
-        }
-      }
-      if (!topLevelGroupIds(groups).has(drag.id)) return;
-      const groupEl = ev.target.closest('.side-group');
-      const itemEl = ev.target.closest('.side-item');
-      const targetEl = groupEl || itemEl;
-      if (!targetEl) return;
-      const targetToken = sidebarTopLevelToken(targetEl);
-      const dragToken = `group:${drag.id}`;
-      if (!targetToken || targetToken === dragToken) return;
+      const decision = sidebarGroupDropTarget(list, ev, drag.id);
+      if (!decision) return;
       ev.preventDefault();
       try {
         ev.dataTransfer.dropEffect = 'move';
       } catch {
         // ignore
       }
-      const after = isAfterMidpoint(groupEl || itemEl, ev);
       clearDropIndicators(list);
-      (groupEl || itemEl).classList.add(after ? 'drop-after' : 'drop-before');
+      if (decision.kind === 'inside') {
+        decision.targetEl.classList.add('drop-target');
+      } else if (decision.kind === 'reorder') {
+        decision.targetEl.classList.add(decision.after ? 'drop-after' : 'drop-before');
+      } else {
+        list.classList.add('drop-end');
+      }
       return;
     }
     if (drag.type !== 'side') return;
@@ -4459,43 +5050,52 @@ function initSidebarDnD() {
     if (!drag) return;
     if (drag.type === 'side-group') {
       const dragId = drag.id;
-      const dragFrom = drag.from;
-      const groups = state?.playlistGroups || [];
-      const groupHead = ev.target.closest('.side-group-head');
-      if (groupHead) {
-        const targetGid = groupHead.dataset.groupId;
-        if (!targetGid || targetGid === dragId || groupHasDescendant(groups, dragId, targetGid)) {
-          cleanupDrag(list);
-          return;
-        }
-        ev.preventDefault();
-        cleanupDrag(list);
-        const res = await doOp('group:setParent', { id: dragId, parentId: targetGid });
-        if (res) showToast('Group moved into another group');
-        return;
-      }
-      if (!topLevelGroupIds(groups).has(dragId)) {
+      const decision = sidebarGroupDropTarget(list, ev, drag.id);
+      if (!decision) {
         cleanupDrag(list);
         return;
       }
       ev.preventDefault();
-      const groupEl = ev.target.closest('.side-group');
-      const itemEl = ev.target.closest('.side-item');
-      const targetEl = groupEl || itemEl;
-      if (!targetEl) return;
-      const after = isAfterMidpoint(groupEl || itemEl, ev);
-      const order = sidebarReorderedTokens(list, `group:${dragId}`, targetEl, after);
       cleanupDrag(list);
+      if (decision.kind === 'inside') {
+        const target = (state?.playlistGroups || []).find((g) => g.id === decision.targetGid);
+        const res = await doOp('group:setParent', { id: dragId, parentId: decision.targetGid });
+        if (res) showToast(`Moved group into “${target?.name || 'group'}”`);
+        return;
+      }
+      if (decision.kind === 'end') {
+        const nested = !topLevelGroupIds(state?.playlistGroups || []).has(dragId);
+        const order = sidebarTopLevelTokens(list).filter((t) => t !== `group:${dragId}`);
+        order.push(`group:${dragId}`);
+        if (nested) {
+          const res = await doOp('group:setParent', { id: dragId, parentId: null });
+          if (!res) return;
+        }
+        await doOp('sidebar:setOrder', { order });
+        if (nested) showToast('Moved group to the top level');
+        return;
+      }
+      const targetEl = decision.targetEl;
+      const targetGid = targetEl.dataset.groupId || '';
+      const order = sidebarReorderedTokens(list, `group:${dragId}`, targetEl, decision.after);
       if (!order) return;
+      const wasNested = !topLevelGroupIds(state?.playlistGroups || []).has(dragId);
+      if (wasNested) {
+        const res = await doOp('group:setParent', { id: dragId, parentId: null });
+        if (!res) return;
+      }
       await doOp('sidebar:setOrder', { order });
-      if (groupEl) {
-        const groups = state.playlistGroups || [];
-        const overIndex = groups.findIndex((g) => g.id === groupEl.dataset.groupId);
-        if (overIndex < 0) return;
-        let to = overIndex + (after ? 1 : 0);
-        if (dragFrom < to) to -= 1;
-        to = Math.max(0, Math.min(groups.length - 1, to));
-        if (to !== dragFrom) await doOp('group:move', { from: dragFrom, to });
+      if (wasNested) showToast('Moved group to the top level');
+      if (targetGid) {
+        const groups = state?.playlistGroups || [];
+        const from = groups.findIndex((g) => g.id === dragId);
+        const targetIndex = groups.findIndex((g) => g.id === targetGid);
+        if (from >= 0 && targetIndex >= 0) {
+          let to = targetIndex + (decision.after ? 1 : 0);
+          if (from < to) to -= 1;
+          to = Math.max(0, Math.min(groups.length - 1, to));
+          if (to !== from) await doOp('group:move', { from, to });
+        }
       }
       return;
     }
@@ -4950,6 +5550,119 @@ async function importDataFile(file) {
 }
 
 // ---------------------------------------------------------------------------
+// Local audio and video files (MP3, WAV, OPUS, OGG, FLAC, M4A, AAC, WEBM, MP4)
+// ---------------------------------------------------------------------------
+
+const LOCAL_FILE_KINDS = {
+  mp3: 'audio', wav: 'audio', opus: 'audio', ogg: 'audio', oga: 'audio', flac: 'audio',
+  m4a: 'audio', aac: 'audio', weba: 'audio', mp4: 'video', webm: 'video', m4v: 'video', mov: 'video',
+};
+
+function localFileExtension(name) {
+  const match = String(name || '').toLowerCase().match(/\.([a-z0-9]+)$/);
+  return match ? match[1] : '';
+}
+
+async function addLocalFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  if (!serverInfo) {
+    try {
+      serverInfo = await getServerInfo();
+      updateMediaBase();
+    } catch {
+      // Upload still tries the current server origin.
+    }
+  }
+  let playlist = getActivePlaylist();
+  if (!playlist) {
+    const created = await doOp('playlist:create', { name: 'Favorites' });
+    playlist = created?.state?.playlists?.find((p) => p.id === created.playlistId) || getActivePlaylist();
+  }
+  if (!playlist) {
+    showToast('Create a playlist first, then add files.', 'error');
+    return;
+  }
+  const targetId = playlist.id;
+  const targetName = playlist.name;
+  let added = 0;
+  const errors = [];
+  showToast(files.length === 1 ? `Adding “${files[0].name}”…` : `Adding ${files.length} files…`);
+  for (const file of files) {
+    const ext = localFileExtension(file.name);
+    const kind = LOCAL_FILE_KINDS[ext];
+    if (!kind) {
+      errors.push(`${file.name}: this file type is not supported. Use MP3, WAV, OPUS, OGG, FLAC, M4A, AAC, WEBM or MP4.`);
+      continue;
+    }
+    const baseTitle = String(file.name || 'Audio').replace(/\.[^.]+$/, '').trim() || file.name || 'Audio';
+    try {
+      let uploaded = null;
+      try {
+        uploaded = await uploadMediaFile(file);
+      } catch (err) {
+        errors.push(`${file.name}: ${err?.message || 'could not upload the file.'}`);
+        continue;
+      }
+      if (uploaded?.url) {
+        const item = {
+          title: baseTitle,
+          artist: 'Local file',
+          source: 'direct',
+          sourceId: uploaded.url,
+          url: uploaded.url,
+          playUrl: uploaded.url,
+          kind: uploaded.kind || kind,
+        };
+        const res = await doOp('items:add', { playlistId: targetId, items: [item] });
+        if (res?.added > 0) added += 1;
+        else if (!res) errors.push(`${file.name}: could not add the file to the playlist.`);
+        continue;
+      }
+      // Local-only extension mode: store the file in IndexedDB and mark the
+      // track offline so playback uses a blob URL that survives reloads.
+      const uuid = typeof crypto?.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      const localUrl = `${LOCAL_MEDIA_PREFIX}${uuid}.${ext}`;
+      const item = {
+        title: baseTitle,
+        artist: 'Local file',
+        source: 'direct',
+        sourceId: localUrl,
+        url: localUrl,
+        playUrl: localUrl,
+        kind,
+      };
+      const res = await doOp('items:add', { playlistId: targetId, items: [item] });
+      const itemId = res?.itemIds?.[0];
+      if (!res || !itemId) {
+        errors.push(`${file.name}: could not add the file to the playlist.`);
+        continue;
+      }
+      const key = offlineKey({ source: 'direct', id: itemId });
+      try {
+        await offlinePut(key, { blob: file, savedAt: Date.now(), url: localUrl, type: file.type || '', local: true });
+        const marked = await doOp('items:setOffline', { playlistId: targetId, itemId, offline: true });
+        if (!marked) {
+          await offlineDelete(key);
+          errors.push(`${file.name}: could not save the file on this device.`);
+          continue;
+        }
+        added += 1;
+      } catch (err) {
+        await offlineDelete(key).catch(() => {});
+        errors.push(`${file.name}: ${err?.message || 'could not save the file on this device.'}`);
+      }
+    } catch (err) {
+      errors.push(`${file.name}: ${err?.message || 'could not add the file.'}`);
+    }
+  }
+  if (added > 0) showToast(`Added ${added} file${added === 1 ? '' : 's'} to “${targetName}”`);
+  if (errors.length) setTimeout(() => showToast(errors[0], 'error'), added > 0 ? 1200 : 0);
+}
+
+// ---------------------------------------------------------------------------
 // Context menu
 // ---------------------------------------------------------------------------
 
@@ -5390,6 +6103,84 @@ function startEndedWatchdog() {
   }, 700);
 }
 
+// YouTube sometimes leaves an iframe silent: the embed loads but never answers
+// the listening handshake. Recreate that frame once or twice after a short wait.
+function maybeRebuildYouTube(cur) {
+  if (!cur || currentEngine !== 'youtube' || !state?.queue?.isPlaying || !ytFrame) return false;
+  if (ytRebuildKey !== loadedKey) {
+    ytRebuildKey = loadedKey;
+    ytRebuildCount = 0;
+  }
+  const activity = ytFrameActivity.get(ytFrame);
+  if (!activity || activity.count > 0) return false;
+  if (Date.now() - activity.createdAt < 3000) return false;
+  if (ytRebuildCount >= 2) return false;
+  ytRebuildCount += 1;
+  const resumeAt = position > 1 && (!duration || position < duration - 1.5) ? position : 0;
+  loadItem(cur.item, true);
+  if (resumeAt > 0) {
+    pendingResumeSeek = resumeAt;
+    position = resumeAt;
+  }
+  schedulePlayRetries();
+  return true;
+}
+
+// Remote controls (CLI or another tab) can set the queue to playing before an
+// iframe engine is ready, or a play command can be lost during a slow load.
+// Re-send play while the queue says playing and the engine is not playing.
+function startPlaybackWatchdog() {
+  setInterval(() => {
+    if (!state?.queue?.isPlaying || !loadedKey || advancing || pendingResumeSeek > 0) {
+      playStallTicks = 0;
+      return;
+    }
+    const cur = getCurrentItem();
+    if (!cur || cur.item.id !== loadedKey || endedKey === loadedKey) return;
+    let stalled = false;
+    if (currentEngine === 'youtube') {
+      if (maybeRebuildYouTube(cur)) return;
+      const progressing = ytLastProgressAt > 0 && Date.now() - ytLastProgressAt < 3000;
+      stalled = Boolean(ytFrame) && ytPlayerState !== 1 && ytPlayerState !== 3 && !progressing;
+    } else if (currentEngine === 'soundcloud') {
+      stalled = scReady && Date.now() - scLastProgressAt > 2500;
+    } else if (currentEngine === 'spotify') {
+      stalled = spReady && (spPlaybackPaused === true || Date.now() - spLastProgressAt > 3000);
+    } else if (currentEngine === 'direct') {
+      const media = directEl();
+      stalled = Boolean(media && media.paused);
+    }
+    if (!stalled) {
+      playStallTicks = 0;
+      return;
+    }
+    playStallTicks += 1;
+    if (playStallTicks <= 5) playEngine();
+    else notifyPlayBlocked(cur.item.id);
+  }, 2000);
+}
+
+// A click or key press unlocks browser audio after an autoplay block.
+function bindPlaybackGestureUnlock() {
+  const unlock = () => {
+    if (!state?.queue?.isPlaying || !loadedKey || advancing || pendingResumeSeek > 0) return;
+    playStallTicks = 0;
+    if (currentEngine === 'direct') {
+      const media = directEl();
+      if (media && media.paused) playEngine();
+    } else if (currentEngine === 'youtube') {
+      const progressing = ytLastProgressAt > 0 && Date.now() - ytLastProgressAt < 2000;
+      if (ytPlayerState !== 1 && ytPlayerState !== 3 && !progressing) playEngine();
+    } else if (currentEngine === 'soundcloud') {
+      if (scReady && Date.now() - scLastProgressAt > 1200) playEngine();
+    } else if (currentEngine === 'spotify') {
+      if (spReady && spPlaybackPaused !== false) playEngine();
+    }
+  };
+  window.addEventListener('pointerdown', unlock, true);
+  window.addEventListener('keydown', unlock, true);
+}
+
 // ---------------------------------------------------------------------------
 // Seeking, media events, keyboard
 // ---------------------------------------------------------------------------
@@ -5455,6 +6246,12 @@ function bindMediaEvents() {
     if (Number.isFinite(media.duration) && media.duration > 0) duration = media.duration;
     updateProgressUi();
   });
+  media.addEventListener('play', () => {
+    playStallTicks = 0;
+    playBlockedHintKey = '';
+    reportPlaybackProgress(true);
+  });
+  media.addEventListener('pause', () => reportPlaybackProgress(true));
   media.addEventListener('loadedmetadata', () => {
     if (currentEngine !== 'direct') return;
     if (Number.isFinite(media.duration) && media.duration > 0) {
@@ -5690,6 +6487,10 @@ function bindEvents() {
     closeMoreSheet();
     $('import-file').click();
   });
+  $('more-add-files').addEventListener('click', () => {
+    closeMoreSheet();
+    $('add-files-input').click();
+  });
   $('more-install').addEventListener('click', async () => {
     closeMoreSheet();
     if (!installPrompt) {
@@ -5739,7 +6540,11 @@ function bindEvents() {
   $('settings-reset').addEventListener('click', () => {
     syncSettingsControls(DEFAULT_APPEARANCE);
     applyAppearance(DEFAULT_APPEARANCE);
+    setPipEnabled(true);
     saveAppearance();
+  });
+  $('settings-pip')?.addEventListener('click', () => {
+    setPipEnabled(!pipEnabled);
   });
   for (const id of ['settings-color1', 'settings-colorMid', 'settings-color2', 'settings-ui-size', 'settings-font']) {
     $(id).addEventListener('input', () => {
@@ -5790,6 +6595,13 @@ function bindEvents() {
   $('settings-server-url')?.addEventListener('keydown', (ev) => {
     if (ev.key !== 'Enter') return;
     ev.preventDefault();
+    connectServerFromSettings();
+  });
+  $('server-saved-list')?.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-server-url]');
+    if (!btn) return;
+    const input = $('settings-server-url');
+    if (input) input.value = btn.dataset.serverUrl || '';
     connectServerFromSettings();
   });
   document.addEventListener('pointerdown', (ev) => {
@@ -5938,7 +6750,14 @@ function bindEvents() {
   $('btn-prev').addEventListener('click', handlePrev);
   $('btn-preload').addEventListener('click', manualPreload);
   $('btn-video-toggle').addEventListener('click', toggleVideoView);
+  $('btn-pip').addEventListener('click', togglePictureInPicture);
   $('btn-fullscreen').addEventListener('click', toggleFullscreen);
+  directEl().addEventListener('enterpictureinpicture', () => {
+    if (state) renderHeroInfo();
+  });
+  directEl().addEventListener('leavepictureinpicture', () => {
+    if (state) renderHeroInfo();
+  });
   document.addEventListener('fullscreenchange', handleFullscreenChange);
   $('art-stage').addEventListener('mousemove', wakeFullscreenControls);
   $('art-stage').addEventListener('pointermove', wakeFullscreenControls);
@@ -6102,6 +6921,14 @@ function bindEvents() {
   $('btn-show-sidebar').addEventListener('click', () => doOp('settings:setLayout', { sidebarHidden: false }));
   $('btn-show-queue').addEventListener('click', () => doOp('settings:setLayout', { queueHidden: false }));
 
+  // Add local audio and video files.
+  $('btn-add-files').addEventListener('click', () => $('add-files-input').click());
+  $('add-files-input').addEventListener('change', async (ev) => {
+    const files = Array.from(ev.target.files || []);
+    ev.target.value = '';
+    await addLocalFiles(files);
+  });
+
   // Export and import data
   $('btn-export-data').addEventListener('click', exportData);
   $('btn-import-data').addEventListener('click', () => $('import-file').click());
@@ -6110,6 +6937,7 @@ function bindEvents() {
     ev.target.value = '';
     await importDataFile(file);
   });
+  initFileDropImport();
 
   initSeek();
   initTrackDnD();
@@ -6118,7 +6946,113 @@ function bindEvents() {
   initContextMenu();
   initResize();
   startEndedWatchdog();
+  startPlaybackWatchdog();
+  bindPlaybackGestureUnlock();
   bindMediaEvents();
+}
+
+async function importDroppedFiles(files) {
+  const list = Array.from(files || []);
+  if (!list.length) return;
+  const isJson = (file) => /\.json$/i.test(file.name || '') || file.type === 'application/json';
+  const isMedia = (file) => Boolean(LOCAL_FILE_KINDS[localFileExtension(file.name)]);
+  const jsonFiles = list.filter(isJson);
+  const mediaFiles = list.filter((f) => !isJson(f) && isMedia(f));
+  const other = list.filter((f) => !isJson(f) && !isMedia(f));
+  if (mediaFiles.length) await addLocalFiles(mediaFiles);
+  for (const file of jsonFiles) await importDataFile(file);
+  if (other.length) {
+    showToast(
+      `${other[0].name}: drop a Veena JSON export or an MP3, WAV, OPUS, OGG, FLAC, M4A, AAC, WEBM or MP4 file.`,
+      'error'
+    );
+  }
+}
+
+function initFileDropImport() {
+  if (!document.body || document.getElementById('file-drop-overlay')) return;
+  const overlay = document.createElement('div');
+  overlay.id = 'file-drop-overlay';
+  overlay.className = 'file-drop-overlay';
+  overlay.hidden = true;
+  overlay.innerHTML = `<div class="file-drop-card">${icon('upload')}<strong>Drop files to import</strong><span>Veena JSON exports, or audio and video files for the open playlist.</span></div>`;
+  document.body.appendChild(overlay);
+  let depth = 0;
+  let lastDropSignature = '';
+  let lastDropAt = 0;
+  const hasFiles = (ev) => Array.from(ev.dataTransfer?.types || []).includes('Files');
+  const shouldSkipDrop = (files) => {
+    const signature = files.map((f) => `${f.name || ''}:${f.size || 0}`).sort().join('|');
+    const now = Date.now();
+    const duplicate = signature === lastDropSignature && now - lastDropAt < 5000;
+    lastDropSignature = signature;
+    lastDropAt = now;
+    return duplicate;
+  };
+  const show = () => {
+    overlay.hidden = false;
+    document.body.classList.add('file-drop-active');
+  };
+  const hide = () => {
+    depth = 0;
+    overlay.hidden = true;
+    document.body.classList.remove('file-drop-active');
+  };
+  window.addEventListener('dragenter', (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    depth += 1;
+    show();
+  });
+  window.addEventListener('dragover', (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    try {
+      ev.dataTransfer.dropEffect = 'copy';
+    } catch {
+      // ignore
+    }
+    show();
+  });
+  window.addEventListener('dragleave', (ev) => {
+    if (!hasFiles(ev)) return;
+    depth = Math.max(0, depth - 1);
+    if (!depth) hide();
+  });
+  window.addEventListener('drop', (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const files = Array.from(ev.dataTransfer?.files || []);
+    hide();
+    if (shouldSkipDrop(files)) return;
+    importDroppedFiles(files).catch((err) => showToast(err?.message || 'Import failed.', 'error'));
+  });
+  // Native app bridges (Android and iOS) send dropped files as base64 objects.
+  window.__veenaNativeDrag = (active) => {
+    if (active) show();
+    else hide();
+  };
+  window.__veenaNativeDropFiles = (items) => {
+    hide();
+    const files = [];
+    for (const item of Array.from(items || [])) {
+      try {
+        const bin = atob(String(item.data || ''));
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+        files.push(new File([bytes], item.name || 'dropped-file', { type: item.type || '' }));
+      } catch {
+        // Ignore an item that could not be decoded.
+      }
+    }
+    if (!files.length) {
+      showToast('No importable files were dropped.', 'error');
+      return;
+    }
+    if (shouldSkipDrop(files)) return;
+    importDroppedFiles(files).catch((err) => showToast(err?.message || 'Import failed.', 'error'));
+  };
 }
 
 function applyExternalSeek(detail) {
@@ -6153,6 +7087,19 @@ async function main() {
     applyState(snap.state);
   } catch (err) {
     showToast(err?.message || 'Veena could not start.', 'error');
+  }
+
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const serverError = params.get('serverError');
+    if (serverError) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.hash);
+      showToast(`Could not reach ${serverError}. Using the local Veena server instead.`, 'error');
+      openSettingsDialog();
+      setTimeout(() => $('settings-server-section')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 120);
+    }
+  } catch {
+    // URL parsing is optional.
   }
 }
 

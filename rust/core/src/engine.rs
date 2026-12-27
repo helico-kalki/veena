@@ -1188,7 +1188,9 @@ impl Engine {
                 .filter(|u| !u.is_empty())
                 .unwrap_or(item.url.as_str());
             let direct_ok = item.source == "direct"
-                && (url.starts_with("http://") || url.starts_with("https://"));
+                && (url.starts_with("http://")
+                    || url.starts_with("https://")
+                    || url.starts_with("/api/media/"));
             if !direct_ok {
                 return Err("Offline copies are only available for direct audio and video links".into());
             }

@@ -1,31 +1,54 @@
 #!/usr/bin/env node
-// Veena CLI: controls a running Veena server (same library, queue and search).
+// Veena CLI: opens an interactive terminal app by default, and also controls
+// a running Veena server with one-shot commands.
 // Usage: veena [--server URL] [--json] <command> [arguments]
 
+import { startLocalServer } from './local-server.js';
+import {
+  CliError, DEFAULT_SERVER, SOURCES, clearServerUrl, currentEntry, descendantGroupIds, findGroup,
+  findItem, findPlaylist, fmtTime, groupPathLabel, groupTree, healthCheck, importFile, itemLine,
+  makeClient, norm, normalizeServerUrl, playbackTime, queueEntries, saveServerUrl,
+  savedServerUrl, searchLibrary,
+} from './shared.js';
+
 const VERSION = '0.1.0';
-const DEFAULT_SERVER = 'http://localhost:8787';
-const SOURCES = ['youtube', 'spotify', 'soundcloud', 'deezer', 'ard', 'zdf'];
 
 const HELP = `Veena CLI ${VERSION}
 
 Usage:
-  veena [options] <command> [arguments]
+  veena                          Open the interactive terminal app (no setup needed)
+  veena [options] <command>      Control a running Veena server
+  veena tui                      Open the interactive terminal app
 
 Options:
-  --server <url>   Veena server URL (default: $VEENA_URL or ${DEFAULT_SERVER})
-  --json           Print JSON output
+  --server <url>   Veena server URL (default: $VEENA_URL, saved server, or ${DEFAULT_SERVER})
+  --json           Print JSON output (one-shot commands)
   -h, --help       Show this help
   -v, --version    Show the version
 
+The interactive app does not need a server: when no Veena server is running it
+starts a private local server and saves your library in the Veena data folder.
+Press u in the interactive app to connect to a server or switch back to the
+local library. "veena connect <url>" saves a server for later commands.
+
+Server:
+  connect <url>                       Check and save a Veena server URL
+  disconnect                          Remove the saved server URL
+
 Library:
-  playlists [--group <group>]         List playlists
+  playlists [--group <group>]         List playlists (--group includes its subgroups)
+  groups                              List playlist groups as a tree
   show <playlist> [--limit <n>]       List tracks in a playlist
   create <name>                       Create a playlist
   remove <playlist> <track>           Remove a track from a playlist
   search <query> [--source <source>] [--limit <n>]
                                       Search YouTube Music, Spotify, SoundCloud, Deezer, ARD or ZDF
+  search <query> --library [--group <group>]
+                                      Search songs in your library or in a playlist group
   add <playlist> <query> [--source <source>] [--index <n>]
                                       Add a search result to a playlist (default: first YouTube Music result)
+  import <file>... [--playlist <playlist>] [--replace]
+                                      Import JSON exports or audio/video files (merge by default)
 
 Playback:
   play <playlist> [track]             Play a playlist, or start at a track (number, title or id)
@@ -41,10 +64,22 @@ Aliases: ls = playlists, tracks = show, np = now, vol = volume
 Each playlist or track argument accepts an id, a full name/title or a
 case-insensitive part of the name/title.`;
 
-class CliError extends Error {}
-
 function parseArgs(argv) {
-  const options = { json: false, server: process.env.VEENA_URL || DEFAULT_SERVER, source: null, limit: null, index: null, group: null };
+  const envServer = process.env.VEENA_URL || '';
+  const saved = envServer ? '' : savedServerUrl();
+  const options = {
+    json: false,
+    server: envServer || saved || DEFAULT_SERVER,
+    serverExplicit: Boolean(envServer),
+    serverSaved: Boolean(!envServer && saved),
+    source: null,
+    limit: null,
+    index: null,
+    group: null,
+    playlist: null,
+    library: false,
+    replace: false,
+  };
   const positional = [];
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -58,7 +93,11 @@ function parseArgs(argv) {
       options.version = true;
     } else if (arg === '--json') {
       options.json = true;
-    } else if (arg === '--server' || arg === '--url' || arg === '--source' || arg === '--limit' || arg === '--index' || arg === '--group') {
+    } else if (arg === '--library') {
+      options.library = true;
+    } else if (arg === '--replace') {
+      options.replace = true;
+    } else if (arg === '--server' || arg === '--url' || arg === '--source' || arg === '--limit' || arg === '--index' || arg === '--group' || arg === '--playlist') {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith('--')) throw new CliError(`Option ${arg} needs a value.`);
       i += 1;
@@ -72,6 +111,7 @@ function parseArgs(argv) {
         options[key] = n;
       } else {
         options[key] = value;
+        if (key === 'server') options.serverExplicit = true;
       }
     } else if (arg.startsWith('-') && arg.length > 1 && !/^-\d/.test(arg)) {
       throw new CliError(`Unknown option ${arg}.`);
@@ -84,46 +124,6 @@ function parseArgs(argv) {
   return { options, positional };
 }
 
-async function requestJson(url, body) {
-  let res;
-  try {
-    res = await fetch(url, {
-      method: body === undefined ? 'GET' : 'POST',
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(30000),
-    });
-  } catch (err) {
-    const reason = err?.name === 'TimeoutError' ? 'request timed out' : err?.cause?.code || err?.message || 'network error';
-    throw new CliError(`Cannot reach the Veena server at ${new URL(url).origin} (${reason}). Check that it is running and that --server is correct.`);
-  }
-  let payload = null;
-  try {
-    payload = await res.json();
-  } catch {
-    payload = null;
-  }
-  if (!res.ok || (payload && typeof payload.error === 'string' && !payload.state)) {
-    throw new CliError((payload && payload.error) || `The Veena server returned ${res.status}.`);
-  }
-  return payload;
-}
-
-function makeClient(server) {
-  return {
-    async core(op, data = {}) {
-      const res = await requestJson(`${server}/api/core`, { op, data });
-      if (res && typeof res.error === 'string' && !res.state) throw new CliError(res.error);
-      return res;
-    },
-    async search(query, source) {
-      const body = { query };
-      if (source) body.source = source;
-      return requestJson(`${server}/api/search`, body);
-    },
-  };
-}
-
 const colorEnabled = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
 const paint = (code) => (text) => (colorEnabled ? `\x1b[${code}m${text}\x1b[0m` : String(text));
 const cyan = paint('36');
@@ -131,95 +131,11 @@ const dim = paint('2');
 const bold = paint('1');
 const yellow = paint('33');
 
-function fmtTime(seconds) {
-  const s = Math.max(0, Math.round(Number(seconds) || 0));
-  const m = Math.floor(s / 60);
-  return `${m}:${String(s % 60).padStart(2, '0')}`;
-}
-
 function printJson(value) {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
 }
 
-function norm(value) {
-  return String(value || '').trim().toLowerCase();
-}
-
-function findPlaylist(state, ref) {
-  const playlists = state?.playlists || [];
-  const exact = playlists.find((p) => p.id === ref);
-  if (exact) return exact;
-  const n = norm(ref);
-  const byName = playlists.find((p) => norm(p.name) === n);
-  if (byName) return byName;
-  const partial = playlists.filter((p) => norm(p.name).includes(n));
-  if (partial.length === 1) return partial[0];
-  if (partial.length > 1) {
-    throw new CliError(`“${ref}” matches more than one playlist: ${partial.map((p) => p.name).join(', ')}. Use the full name or id.`);
-  }
-  throw new CliError(`Playlist “${ref}” was not found. Run “veena playlists” to see your playlists.`);
-}
-
-function findItem(playlist, ref) {
-  const items = playlist?.items || [];
-  const asNumber = Number(ref);
-  if (Number.isInteger(asNumber) && asNumber >= 1 && asNumber <= items.length) return items[asNumber - 1];
-  const byId = items.find((it) => it.id === ref);
-  if (byId) return byId;
-  const n = norm(ref);
-  const exact = items.find((it) => norm(it.title) === n);
-  if (exact) return exact;
-  const partial = items.filter((it) => norm(it.title).includes(n) || norm(it.artist).includes(n));
-  if (partial.length === 1) return partial[0];
-  if (partial.length > 1) {
-    throw new CliError(`“${ref}” matches more than one track: ${partial.map((it) => it.title).slice(0, 6).join(', ')}. Use the track number or id.`);
-  }
-  throw new CliError(`Track “${ref}” was not found in “${playlist.name}”.`);
-}
-
-function queueEntries(state) {
-  const q = state?.queue || {};
-  const basePl = (state?.playlists || []).find((p) => p.id === q.playlistId) || null;
-  const baseIds = q.itemIds || [];
-  const extra = q.extra || [];
-  const entries = [];
-  baseIds.forEach((id, index) => {
-    const item = basePl?.items?.find((it) => it.id === id) || null;
-    entries.push({
-      kind: 'base',
-      index,
-      item,
-      playlistId: basePl?.id || null,
-      playlistName: basePl?.name || '',
-      current: q.currentExtra == null && q.current === index,
-    });
-  });
-  extra.forEach((e, index) => {
-    const pl = (state?.playlists || []).find((p) => p.id === e.playlistId) || null;
-    const item = e.item || pl?.items?.find((it) => it.id === e.itemId) || null;
-    entries.push({
-      kind: 'extra',
-      extraIndex: index,
-      item,
-      playlistId: e.playlistId || null,
-      playlistName: pl?.name || '',
-      current: q.currentExtra === index,
-      recommended: Boolean(e.recommended),
-    });
-  });
-  return entries;
-}
-
-function currentEntry(state) {
-  return queueEntries(state).find((e) => e.current) || null;
-}
-
-function itemLine(item) {
-  if (!item) return { title: 'Unknown track', artist: '' };
-  return { title: item.title || 'Untitled', artist: item.artist || item.source || '' };
-}
-
-function printNow(state) {
+function printNow(state, playback = null) {
   const q = state?.queue || {};
   const cur = currentEntry(state);
   if (!cur || !cur.item) {
@@ -231,6 +147,11 @@ function printNow(state) {
   process.stdout.write(`${status} ${bold(title)}\n`);
   if (artist) process.stdout.write(`  ${artist}\n`);
   if (cur.playlistName) process.stdout.write(`  ${dim('Playlist:')} ${cur.playlistName}${cur.recommended ? dim(' (recommended)') : ''}\n`);
+  const time = playbackTime(playback, state);
+  if (time && time.duration > 0) {
+    const shown = time.live ? fmtTime(time.position) : '--:--';
+    process.stdout.write(`  ${dim('Time:')} ${shown} / ${fmtTime(time.duration)}${time.live ? '' : dim(' (open the browser player for live time)')}\n`);
+  }
   const flags = [];
   if (q.shuffle) flags.push('shuffle on');
   if (q.repeat && q.repeat !== 'off') flags.push(`repeat ${q.repeat}`);
@@ -243,11 +164,9 @@ async function cmdPlaylists(client, options) {
   const state = res?.state;
   let playlists = state?.playlists || [];
   if (options.group) {
-    const groups = state?.playlistGroups || [];
-    const group = groups.find((g) => g.id === options.group || norm(g.name) === norm(options.group))
-      || groups.find((g) => norm(g.name).includes(norm(options.group)));
-    if (!group) throw new CliError(`Group “${options.group}” was not found.`);
-    playlists = playlists.filter((p) => p.groupId === group.id);
+    const group = findGroup(state, options.group);
+    const ids = descendantGroupIds(state, group.id);
+    playlists = playlists.filter((p) => p.groupId && ids.has(p.groupId));
   }
   if (options.json) {
     printJson(playlists.map((p) => ({ id: p.id, name: p.name, tracks: p.items?.length || 0, group: (state?.playlistGroups || []).find((g) => g.id === p.groupId)?.name || null })));
@@ -313,13 +232,12 @@ async function cmdRemove(client, options, positional) {
   const snap = await client.core('snapshot');
   const pl = findPlaylist(snap?.state, plRef);
   const item = findItem(pl, trackRef);
-  const res = await client.core('items:remove', { playlistId: pl.id, itemId: item.id });
+  await client.core('items:remove', { playlistId: pl.id, itemId: item.id });
   if (options.json) {
     printJson({ removed: true, playlist: pl.name, item: { id: item.id, title: item.title } });
     return;
   }
   process.stdout.write(`Removed ${bold(item.title)} from ${bold(pl.name)}\n`);
-  void res;
 }
 
 function flattenSearch(res, limitPerSource) {
@@ -336,9 +254,68 @@ function flattenSearch(res, limitPerSource) {
   return lines;
 }
 
+async function cmdGroups(client, options) {
+  const snap = await client.core('snapshot');
+  const state = snap?.state;
+  const tree = groupTree(state);
+  const playlists = state?.playlists || [];
+  if (options.json) {
+    printJson(tree.map(({ group, depth }) => ({
+      id: group.id,
+      name: group.name,
+      parentId: group.parentId || null,
+      depth,
+      path: groupPathLabel(state, group.id),
+      playlists: playlists.filter((p) => p.groupId === group.id).map((p) => p.name),
+    })));
+    return;
+  }
+  if (!tree.length) {
+    process.stdout.write(`${dim('No playlist groups yet.')}\n`);
+    return;
+  }
+  for (const { group, depth } of tree) {
+    const count = playlists.filter((p) => p.groupId === group.id).length;
+    const caret = cyan('▾');
+    const label = `${'  '.repeat(depth)}${caret} ${bold(group.name)} ${dim(`(${count} playlist${count === 1 ? '' : 's'})`)}`;
+    process.stdout.write(`${label}\n`);
+    for (const pl of playlists.filter((p) => p.groupId === group.id)) {
+      process.stdout.write(`${'  '.repeat(depth + 1)}  ${pl.name} ${dim(`(${pl.items?.length || 0} track${(pl.items?.length || 0) === 1 ? '' : 's'})`)}\n`);
+    }
+  }
+}
+
 async function cmdSearch(client, options, positional) {
   const query = positional.slice(1).join(' ').trim();
-  if (!query) throw new CliError('Usage: veena search <query> [--source <source>] [--limit <n>]');
+  if (!query) throw new CliError('Usage: veena search <query> [--source <source>] [--library] [--group <group>] [--limit <n>]');
+  if (options.library || options.group) {
+    const snap = await client.core('snapshot');
+    const hits = searchLibrary(snap?.state, query, { group: options.group || null });
+    const limit = options.limit || 25;
+    const shown = hits.slice(0, limit);
+    if (options.json) {
+      printJson(shown.map((h) => ({
+        title: h.item.title,
+        artist: h.item.artist,
+        playlist: h.playlistName,
+        group: h.groupPath || null,
+        item: h.item,
+      })));
+      return;
+    }
+    if (!shown.length) {
+      process.stdout.write(`${dim(`No library results for “${query}”${options.group ? ` in group “${options.group}”` : ''}.`)}\n`);
+      return;
+    }
+    shown.forEach((h, i) => {
+      const { title, artist } = itemLine(h.item);
+      const dur = h.item.duration ? ` ${dim(fmtTime(h.item.duration))}` : '';
+      const group = h.groupPath ? ` ${dim(`[${h.groupPath}]`)}` : '';
+      process.stdout.write(`  ${String(i + 1).padStart(2)}. ${bold(title)}${artist ? ` — ${artist}` : ''} ${dim(`· ${h.playlistName}`)}${group}${dur}\n`);
+    });
+    if (hits.length > shown.length) process.stdout.write(`${dim(`… and ${hits.length - shown.length} more (use --limit ${hits.length} to see all)`)}\n`);
+    return;
+  }
   const res = await client.search(query, options.source);
   const groups = flattenSearch(res, options.limit || 8);
   if (options.json) {
@@ -401,7 +378,11 @@ async function cmdPlay(client, options, positional) {
     const item = findItem(pl, positional[2]);
     data.startItemId = item.id;
   }
-  const res = await client.core('queue:set', data);
+  let res = await client.core('queue:set', data);
+  if (res?.state?.queue?.isPlaying) {
+    // Send one more playing update so an open player retries start playback.
+    res = await client.core('queue:setPlaying', { playing: true });
+  }
   if (options.json) {
     printJson({ state: res?.state, ended: Boolean(res?.ended) });
     return;
@@ -410,16 +391,59 @@ async function cmdPlay(client, options, positional) {
     process.stdout.write(`${bold(pl.name)} is empty. Add tracks first with: veena add "${pl.name}" "song name"\n`);
     return;
   }
-  printNow(res?.state);
+  const playback = await client.playback().catch(() => null);
+  printNow(res?.state, playback);
 }
 
 async function cmdNow(client, options) {
   const res = await client.core('snapshot');
+  const playback = await client.playback().catch(() => null);
   if (options.json) {
-    printJson({ queue: res?.state?.queue || {}, current: currentEntry(res?.state)?.item || null });
+    printJson({
+      queue: res?.state?.queue || {},
+      current: currentEntry(res?.state)?.item || null,
+      playback,
+      time: playbackTime(playback, res?.state),
+    });
     return;
   }
-  printNow(res?.state);
+  printNow(res?.state, playback);
+}
+
+async function cmdImport(client, options, positional) {
+  const files = positional.slice(1);
+  if (!files.length) {
+    throw new CliError('Usage: veena import <file>... [--playlist <playlist>] [--replace]');
+  }
+  const results = [];
+  for (const file of files) {
+    results.push(await importFile(client, file, {
+      mode: options.replace ? 'replace' : 'merge',
+      playlistRef: options.playlist || null,
+    }));
+  }
+  if (options.json) {
+    printJson(results);
+    return;
+  }
+  for (const r of results) {
+    if (r.type === 'json') {
+      if (r.mode === 'replace') {
+        process.stdout.write(`Imported ${bold(r.file)} (replace): ${r.playlists} playlist${r.playlists === 1 ? '' : 's'}, ${r.tracks} song${r.tracks === 1 ? '' : 's'}\n`);
+      } else {
+        const bits = [];
+        if (r.addedPlaylists) bits.push(`added ${r.addedPlaylists} playlist${r.addedPlaylists === 1 ? '' : 's'}`);
+        if (r.mergedPlaylists) bits.push(`merged ${r.mergedPlaylists} playlist${r.mergedPlaylists === 1 ? '' : 's'}`);
+        if (r.addedTracks) bits.push(`added ${r.addedTracks} song${r.addedTracks === 1 ? '' : 's'}`);
+        if (r.skippedTracks) bits.push(`${r.skippedTracks} already there`);
+        process.stdout.write(`Imported ${bold(r.file)} (merge): ${bits.length ? bits.join(', ') : 'no new songs'}\n`);
+      }
+    } else if (r.added > 0) {
+      process.stdout.write(`Added ${bold(r.title)} to ${bold(r.playlist)}\n`);
+    } else {
+      process.stdout.write(`${bold(r.title)} is already in ${bold(r.playlist)}\n`);
+    }
+  }
 }
 
 async function cmdQueue(client, options) {
@@ -470,13 +494,61 @@ async function cmdVolume(client, options, positional) {
 
 async function cmdRadio(client, options) {
   const limit = options.limit || 15;
-  const res = await client.core('radio:start', { limit });
+  let res = await client.core('radio:start', { limit });
+  if (res?.state?.queue?.isPlaying) {
+    res = await client.core('queue:setPlaying', { playing: true });
+  }
   if (options.json) {
     printJson(res?.state || res);
     return;
   }
   if (res?.error) throw new CliError(res.error);
   printNow(res?.state);
+}
+
+async function cmdConnect(options, positional) {
+  const input = positional.slice(1).join(' ').trim();
+  if (!input) throw new CliError('Give a server URL, for example “veena connect http://localhost:8787”.');
+  const url = normalizeServerUrl(input);
+  if (!(await healthCheck(url, 4000))) {
+    throw new CliError(`Cannot reach the Veena server at ${url}. Check the address and that the server is running.`);
+  }
+  saveServerUrl(url);
+  process.stdout.write(`Connected to ${url}. Saved as the Veena server.\n`);
+}
+
+function cmdDisconnect() {
+  const had = clearServerUrl();
+  process.stdout.write(had
+    ? 'Server connection removed. The CLI uses the local library when no server runs.\n'
+    : 'No saved server connection.\n');
+}
+
+// Open the interactive terminal app. No configuration is needed: a running
+// Veena server is used when present, otherwise a private local server starts.
+async function launchTui(options) {
+  let serverUrl = options.server;
+  let local = null;
+  if (options.serverExplicit) {
+    if (!(await healthCheck(serverUrl, 4000))) {
+      throw new CliError(`Cannot reach the Veena server at ${serverUrl}. Check that it is running and that --server is correct.`);
+    }
+  } else if (options.serverSaved) {
+    // Use the saved server. If it is down, the app shows the connection error
+    // and u opens the connect dialog.
+  } else if (await healthCheck(serverUrl)) {
+    // A running Veena server answers at the default address: use it.
+  } else {
+    local = await startLocalServer();
+    serverUrl = local.url;
+  }
+  const { runTui } = await import('./tui.js');
+  await runTui({
+    client: makeClient(serverUrl),
+    serverUrl,
+    local,
+    isLocal: Boolean(local),
+  });
 }
 
 async function main() {
@@ -493,18 +565,51 @@ async function main() {
     process.stdout.write(`${VERSION}\n`);
     return;
   }
-  if (options.help || positional.length === 0) {
+  if (options.help) {
     process.stdout.write(`${HELP}\n`);
+    return;
+  }
+  if (positional.length === 0) {
+    const interactive = Boolean(process.stdout.isTTY && process.stdin.isTTY) && !options.json;
+    if (interactive) {
+      try {
+        await launchTui(options);
+      } catch (err) {
+        process.stderr.write(`veena: ${err?.message || 'unexpected error'}\n`);
+        process.exitCode = 1;
+      }
+      return;
+    }
+    process.stdout.write(`${HELP}\n\n${dim('Run “veena” in a terminal to open the interactive app.')}\n`);
     return;
   }
   let command = positional[0];
   const aliases = { ls: 'playlists', list: 'playlists', tracks: 'show', np: 'now', vol: 'volume' };
   command = aliases[command] || command;
+  if (command === 'tui') {
+    try {
+      if (!process.stdout.isTTY || !process.stdin.isTTY) throw new CliError('The interactive app needs a terminal.');
+      await launchTui(options);
+    } catch (err) {
+      process.stderr.write(`veena: ${err?.message || 'unexpected error'}\n`);
+      process.exitCode = 1;
+    }
+    return;
+  }
   const client = makeClient(options.server);
   try {
     switch (command) {
+      case 'connect':
+        await cmdConnect(options, positional);
+        break;
+      case 'disconnect':
+        cmdDisconnect();
+        break;
       case 'playlists':
         await cmdPlaylists(client, options);
+        break;
+      case 'groups':
+        await cmdGroups(client, options);
         break;
       case 'show':
         await cmdShow(client, options, positional);
@@ -517,6 +622,9 @@ async function main() {
         break;
       case 'search':
         await cmdSearch(client, options, positional);
+        break;
+      case 'import':
+        await cmdImport(client, options, positional);
         break;
       case 'add':
         await cmdAdd(client, options, positional);
