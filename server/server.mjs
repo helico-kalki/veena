@@ -82,6 +82,7 @@ const MIME_DIRS = [
 const auth = await createAuth({ dataDir });
 const wasmPath = path.join(extDir, 'core.wasm');
 const searchCore = await createCore(await fsp.readFile(wasmPath));
+searchCore.call('init', { seed: 1, now: Date.now() });
 const search = createSearch((op, data) => searchCore.call(op, data));
 
 // One library store per user, created on first use.
