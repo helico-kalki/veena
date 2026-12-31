@@ -85,7 +85,7 @@ struct SetupView: View {
                         .padding(.top, 6)
                     }
 
-                    Text("Use the address of your self-hosted Veena website, for example http://192.168.1.50:8899 on your local network or https://your-pi.your-tailnet.ts.net with Tailscale. The app checks the server before it saves the address.\n\nYou do not need a server to use Veena locally on one device: the browser extension runs fully in the browser, and the desktop app starts its own local server on the computer.")
+                    Text("Use the address of your self-hosted Veena website, for example http://192.168.1.50:8899 on your local network or https://your-pi.your-tailnet.ts.net with Tailscale. The app checks the server before it saves the address.\n\nIf the server asks for a sign-in, enter your user name and password on the next screen. The admin account starts without a password and sets one under More → Server settings. You can also switch user there.\n\nYou do not need a server to use Veena locally on one device: the browser extension runs fully in the browser, and the desktop app starts its own local server on the computer.")
                         .font(.footnote)
                         .foregroundStyle(Color(hex: "#9A93B5"))
                         .fixedSize(horizontal: false, vertical: true)

@@ -10,6 +10,7 @@ Veena is a music player and playlist library. It runs as a browser extension for
 - Import and export: JSON backups, single playlists and songs, and local MP3, WAV, OPUS, OGG, FLAC, M4A, AAC, WEBM and MP4 files. You can drag and drop JSON or audio/video files onto the player window. In the CLI, use `veena import <file>` or press `i` in the terminal app.
 - Picture-in-picture and fullscreen for videos. Offline copies for direct audio and video links.
 - My radio, autoplay recommendations and Veena Recap.
+- Server users: the self-hosted server has one library per user. A fresh server starts with the **admin** user and no password; older data moves into **admin** automatically. In **More → Server settings** (every app), the admin can set a password and add or remove users; users can change their own passwords, and the admin cannot see them.
 - Veena CLI: interactive terminal app for the library, playlists, groups, search, queue, current song time, playback and volume, plus one-shot commands for scripts.
 
 ## Setup
@@ -45,7 +46,7 @@ Or run it with Docker:
 docker compose up -d --build
 ```
 
-The Docker setup binds to `127.0.0.1:8787` by default. Set `VEENA_BIND=0.0.0.0` in `.env` to bind all interfaces. The website can be installed as a PWA from the browser menu. For a Raspberry Pi with Docker and Tailscale, see [docs/raspberry-pi.md](docs/raspberry-pi.md).
+The Docker setup binds to `127.0.0.1:8787` by default. Set `VEENA_BIND=0.0.0.0` in `.env` to bind all interfaces. The website can be installed as a PWA from the browser menu. On first start you are signed in as **admin** with no password; open **More → Server settings** to set the admin password and add users. For a Raspberry Pi with Docker and Tailscale, see [docs/raspberry-pi.md](docs/raspberry-pi.md).
 
 ### Windows desktop app, CLI and helper scripts
 

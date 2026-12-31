@@ -74,12 +74,51 @@ export function clearServerUrl() {
   return true;
 }
 
-export async function requestJson(url, body) {
+export function serverToken(server) {
+  const tokens = loadConfig().tokens;
+  if (!tokens || typeof tokens !== 'object' || Array.isArray(tokens)) return '';
+  const token = tokens[server];
+  return typeof token === 'string' ? token : '';
+}
+
+export function saveServerToken(server, token) {
+  const config = loadConfig();
+  if (!config.tokens || typeof config.tokens !== 'object' || Array.isArray(config.tokens)) config.tokens = {};
+  if (token) config.tokens[server] = token;
+  else delete config.tokens[server];
+  saveConfig(config);
+}
+
+function authHeaders(server) {
+  const token = serverToken(server);
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+export async function loginServer(server, username, password) {
+  const res = await requestJson(`${server}/api/auth/login`, { username, password });
+  if (res?.token) saveServerToken(server, res.token);
+  return res;
+}
+
+export async function logoutServer(server) {
+  try {
+    await requestJson(`${server}/api/auth/logout`, {}, { headers: authHeaders(server) });
+  } catch {
+    // Removing the local session is enough.
+  }
+  saveServerToken(server, '');
+  return { ok: true };
+}
+
+export async function requestJson(url, body, options = {}) {
+  const method = options.method || (body === undefined ? 'GET' : 'POST');
+  const headers = { ...(options.headers || {}) };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
   let res;
   try {
     res = await fetch(url, {
-      method: body === undefined ? 'GET' : 'POST',
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      method,
+      headers,
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(30000),
     });
@@ -94,7 +133,10 @@ export async function requestJson(url, body) {
     payload = null;
   }
   if (!res.ok || (payload && typeof payload.error === 'string' && !payload.state)) {
-    throw new CliError((payload && payload.error) || `The Veena server returned ${res.status}.`);
+    const err = new CliError((payload && payload.error) || `The Veena server returned ${res.status}.`);
+    err.status = res.status;
+    if (payload?.code) err.code = payload.code;
+    throw err;
   }
   return payload;
 }
@@ -103,17 +145,17 @@ export function makeClient(server) {
   return {
     server,
     async core(op, data = {}) {
-      const res = await requestJson(`${server}/api/core`, { op, data });
+      const res = await requestJson(`${server}/api/core`, { op, data }, { headers: authHeaders(server) });
       if (res && typeof res.error === 'string' && !res.state) throw new CliError(res.error);
       return res;
     },
     async search(query, source) {
       const body = { query };
       if (source) body.source = source;
-      return requestJson(`${server}/api/search`, body);
+      return requestJson(`${server}/api/search`, body, { headers: authHeaders(server) });
     },
     async playback() {
-      const res = await requestJson(`${server}/api/playback`);
+      const res = await requestJson(`${server}/api/playback`, undefined, { headers: authHeaders(server) });
       return res?.playback || null;
     },
   };
@@ -443,7 +485,7 @@ export async function uploadMediaFile(server, filePath) {
   try {
     res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': info.mime, 'Content-Length': String(stat.size) },
+      headers: { ...authHeaders(server), 'Content-Type': info.mime, 'Content-Length': String(stat.size) },
       body: Readable.toWeb(fs.createReadStream(filePath)),
       duplex: 'half',
       signal: AbortSignal.timeout(30 * 60 * 1000),

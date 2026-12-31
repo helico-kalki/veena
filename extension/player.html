@@ -489,6 +489,38 @@
         </div>
         <div class="server-saved" id="server-saved-list" hidden></div>
         <p class="server-note" id="settings-server-status">You do not need a server. Veena runs locally in this browser. Connect a server to share your library between devices.</p>
+        <div class="server-account" id="server-account" hidden>
+          <div class="server-account-head" id="server-account-head">User</div>
+          <div class="server-field-row" id="server-login">
+            <input id="server-login-user" type="text" placeholder="User name" autocomplete="username" spellcheck="false" aria-label="User name">
+            <input id="server-login-pass" type="password" placeholder="Password" autocomplete="current-password" aria-label="Password">
+            <button type="button" class="btn primary small" id="server-login-btn">Sign in</button>
+          </div>
+          <div class="server-account-main" id="server-signed-in" hidden>
+            <div class="server-account-user">
+              <span id="server-account-user-label"></span>
+              <button type="button" class="btn ghost small" id="server-logout-btn">Sign out</button>
+            </div>
+            <div class="server-account-block">
+              <span class="server-account-label" id="server-pass-label">Change password</span>
+              <div class="server-field-row">
+                <input id="server-pass-current" type="password" placeholder="Current password" autocomplete="current-password" aria-label="Current password">
+                <input id="server-pass-new" type="password" placeholder="New password" autocomplete="new-password" aria-label="New password">
+                <button type="button" class="btn primary small" id="server-pass-btn">Change password</button>
+              </div>
+            </div>
+            <div class="server-account-block" id="server-admin-block" hidden>
+              <span class="server-account-label">Users</span>
+              <div class="server-users" id="server-users-list"></div>
+              <div class="server-field-row">
+                <input id="server-new-user" type="text" placeholder="User name" autocomplete="off" spellcheck="false" aria-label="New user name">
+                <input id="server-new-pass" type="password" placeholder="Password" autocomplete="new-password" aria-label="New user password">
+                <button type="button" class="btn primary small" id="server-add-user-btn">Add user</button>
+              </div>
+            </div>
+          </div>
+          <p class="server-note" id="server-account-status"></p>
+        </div>
       </section>
     </div>
     <div id="color-picker" class="color-picker" role="dialog" aria-label="Choose color" hidden>

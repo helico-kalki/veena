@@ -23,6 +23,7 @@ import java.util.Locale;
 public final class VeenaApi {
     public static final String PREFS = "veena_prefs";
     public static final String KEY_SERVER_URL = "server_url";
+    public static final String KEY_AUTH_TOKEN = "auth_token";
     private static final String KEY_RECENT_SERVERS = "recent_servers";
     private static final int MAX_RECENT_SERVERS = 5;
     public static final String KEY_SELECTED_PLAYLIST = "selected_playlist_id";
@@ -173,7 +174,21 @@ public final class VeenaApi {
     }
 
     public static void setServerUrl(Context context, String raw) {
-        prefs(context).edit().putString(KEY_SERVER_URL, normalizeUrl(raw)).apply();
+        String next = normalizeUrl(raw);
+        String current = serverUrl(context);
+        SharedPreferences.Editor edit = prefs(context).edit().putString(KEY_SERVER_URL, next);
+        if (!next.equals(current)) edit.putString(KEY_AUTH_TOKEN, "");
+        edit.apply();
+    }
+
+    /** Session token saved after sign-in on the server page, used by widgets. */
+    public static String authToken(Context context) {
+        String token = prefs(context).getString(KEY_AUTH_TOKEN, "");
+        return token == null ? "" : token;
+    }
+
+    public static void setAuthToken(Context context, String raw) {
+        prefs(context).edit().putString(KEY_AUTH_TOKEN, raw == null ? "" : raw.trim()).apply();
     }
 
     /** Recent servers, newest first. Includes the current server for older installs. */
@@ -225,6 +240,8 @@ public final class VeenaApi {
         conn.setReadTimeout(15000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+        String token = authToken(context);
+        if (!token.isEmpty()) conn.setRequestProperty("Authorization", "Bearer " + token);
         JSONObject body = new JSONObject();
         body.put("op", op);
         body.put("data", data == null ? new JSONObject() : data);

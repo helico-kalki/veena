@@ -267,7 +267,8 @@ function normalizeServerConfig(raw) {
   const cfg = raw && typeof raw === 'object' ? raw : {};
   const url = normalizeServerUrl(cfg.url);
   const servers = Array.isArray(cfg.servers) ? cfg.servers.map(normalizeServerUrl).filter(Boolean) : [];
-  return { enabled: Boolean(cfg.enabled && url), url, servers: [...new Set(servers)].slice(0, 8) };
+  const token = typeof cfg.token === 'string' ? cfg.token : '';
+  return { enabled: Boolean(cfg.enabled && url), url, servers: [...new Set(servers)].slice(0, 8), token };
 }
 
 async function ensureServerConfig() {
@@ -283,12 +284,16 @@ async function ensureServerConfig() {
 
 async function remoteFetch(cfg, pathname, options = {}) {
   const method = options.method || 'GET';
+  const hasBody = options.body !== undefined;
+  const headers = { Accept: 'application/json' };
+  if (hasBody) headers['Content-Type'] = 'application/json';
+  if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
   let res;
   try {
     res = await fetch(`${cfg.url}${pathname}`, {
       method,
-      headers: options.body ? { 'Content-Type': 'application/json', Accept: 'application/json' } : { Accept: 'application/json' },
-      body: options.body ? JSON.stringify(options.body) : undefined,
+      headers,
+      body: hasBody ? JSON.stringify(options.body) : undefined,
       cache: 'no-store',
       signal: AbortSignal.timeout(options.timeout || 30000),
     });
@@ -307,7 +312,10 @@ async function remoteFetch(cfg, pathname, options = {}) {
     payload = null;
   }
   if (!res.ok || (payload && typeof payload.error === 'string')) {
-    throw new Error(payload?.error || `The Veena server returned ${res.status}.`);
+    const err = new Error(payload?.error || `The Veena server returned ${res.status}.`);
+    err.status = res.status;
+    if (payload?.code) err.code = payload.code;
+    throw err;
   }
   return payload;
 }
@@ -354,8 +362,10 @@ function startRemoteEvents(cfg) {
     const controller = new AbortController();
     remoteStreamAbort = controller;
     try {
+      const headers = { Accept: 'text/event-stream' };
+      if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
       const res = await fetch(`${cfg.url}/api/events`, {
-        headers: { Accept: 'text/event-stream' },
+        headers,
         cache: 'no-store',
         signal: controller.signal,
       });
@@ -477,7 +487,8 @@ async function setServerConfig({ enabled, url } = {}) {
   const current = await ensureServerConfig();
   const cleanUrl = normalizeServerUrl(url) || current.url || '';
   const servers = [...new Set([cleanUrl, ...(current.servers || [])].filter(Boolean))].slice(0, 8);
-  const next = { enabled: Boolean(enabled && cleanUrl), url: cleanUrl, servers };
+  const token = cleanUrl && cleanUrl === current.url ? current.token || '' : '';
+  const next = { enabled: Boolean(enabled && cleanUrl), url: cleanUrl, servers, token };
   if (enabled) {
     if (!cleanUrl) throw new Error('Enter the server URL, for example https://veena.example.ts.net.');
     await testServer(cleanUrl);
@@ -486,6 +497,73 @@ async function setServerConfig({ enabled, url } = {}) {
   await chrome.storage.local.set({ [SERVER_KEY]: next });
   await applyServerConfig(next);
   return next;
+}
+
+async function saveServerConfigCache(next) {
+  serverConfigCache = normalizeServerConfig(next);
+  await chrome.storage.local.set({ [SERVER_KEY]: serverConfigCache });
+  return serverConfigCache;
+}
+
+async function handleServerAuth(msg) {
+  const cfg = await ensureServerConfig();
+  const action = String(msg.action || '');
+  if (action === 'me') {
+    if (!cfg.url) return { authenticated: false, user: null, authRequired: false };
+    return remoteFetch(cfg, '/api/auth/me', { method: 'GET' });
+  }
+  if (!cfg.url) throw new Error('Connect to a Veena server first.');
+  if (action === 'login') {
+    const res = await remoteFetch({ ...cfg, token: '' }, '/api/auth/login', {
+      method: 'POST',
+      body: { username: msg.username, password: msg.password },
+    });
+    if (res?.token) {
+      const next = await saveServerConfigCache({ ...cfg, token: res.token });
+      await applyServerConfig(next);
+    }
+    return res;
+  }
+  if (action === 'logout') {
+    if (cfg.token) {
+      try {
+        await remoteFetch(cfg, '/api/auth/logout', { method: 'POST', body: {} });
+      } catch {
+        // Signing out locally is enough.
+      }
+    }
+    const next = await saveServerConfigCache({ ...cfg, token: '' });
+    stopRemoteEvents();
+    if (!next.enabled) return { ok: true };
+    return { ok: true };
+  }
+  if (action === 'changePassword') {
+    const res = await remoteFetch(cfg, '/api/auth/password', {
+      method: 'POST',
+      body: { currentPassword: msg.currentPassword, newPassword: msg.newPassword },
+    });
+    if (res?.token) {
+      const next = await saveServerConfigCache({ ...cfg, token: res.token });
+      stopRemoteEvents();
+      startRemoteEvents(next);
+    }
+    return res;
+  }
+  if (action === 'users:list') {
+    return remoteFetch(cfg, '/api/auth/users', { method: 'GET' });
+  }
+  if (action === 'users:add') {
+    return remoteFetch(cfg, '/api/auth/users', {
+      method: 'POST',
+      body: { username: msg.username, password: msg.password },
+    });
+  }
+  if (action === 'users:remove') {
+    return remoteFetch(cfg, `/api/auth/users/${encodeURIComponent(String(msg.username || ''))}`, {
+      method: 'DELETE',
+    });
+  }
+  throw new Error('Unknown user action.');
 }
 
 async function runRemoteCoreOp(cfg, op, data = {}) {
@@ -1112,12 +1190,14 @@ async function handleMessage(msg) {
       return resolveMediathekVideo(msg);
     case 'server:get': {
       const cfg = await ensureServerConfig();
-      return { enabled: cfg.enabled, url: cfg.url, servers: cfg.servers || [], localAvailable: true };
+      return { enabled: cfg.enabled, url: cfg.url, servers: cfg.servers || [], localAvailable: true, token: cfg.token || '' };
     }
     case 'server:test':
       return testServer(msg.url);
     case 'server:set':
       return setServerConfig({ enabled: msg.enabled, url: msg.url });
+    case 'server:auth':
+      return handleServerAuth(msg);
     case 'ping':
       return { ok: true };
     default:
@@ -1129,7 +1209,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return false;
   handleMessage(msg)
     .then((res) => sendResponse(res))
-    .catch((err) => sendResponse({ error: err?.message || String(err) }));
+    .catch((err) => sendResponse({ error: err?.message || String(err), ...(err?.code ? { code: err.code } : {}) }));
   return true;
 });
 

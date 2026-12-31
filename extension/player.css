@@ -1205,6 +1205,35 @@ body.has-player-bar .player-toast { bottom: 82px; }
 .server-saved-url { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .server-saved-btn.active { border-color: rgba(255, 61, 139, 0.45); }
 .server-saved-check { margin-left: auto; flex: none; font-size: 11px; font-weight: 750; color: #ffb38a; }
+.server-account {
+  display: flex; flex-direction: column; gap: 8px;
+  padding-top: 10px; margin-top: 2px;
+  border-top: 1px solid var(--border);
+}
+.server-account[hidden] { display: none; }
+.server-account-head { font-size: 12px; font-weight: 700; color: var(--text); }
+.server-account-main { display: flex; flex-direction: column; gap: 10px; }
+.server-account-main[hidden] { display: none; }
+.server-account-user { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; color: var(--text); }
+.server-account-block { display: flex; flex-direction: column; gap: 6px; }
+.server-account-label { font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.server-field-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dialog .server-field-row input {
+  flex: 1 1 120px; min-width: 0; padding: 9px 11px; border-radius: 10px;
+  border: 1px solid var(--border); background: rgba(0, 0, 0, 0.28);
+  color: var(--text); font: inherit; font-size: 12.5px;
+}
+.dialog .server-field-row input:focus { outline: none; border-color: rgba(255, 61, 139, 0.65); box-shadow: 0 0 0 3px rgba(255, 61, 139, 0.14); }
+.server-field-row .btn { flex: none; }
+.server-users { display: flex; flex-direction: column; gap: 5px; }
+.server-user-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 7px 10px; border-radius: 9px; border: 1px solid var(--border); background: rgba(0, 0, 0, 0.22);
+  font-size: 12.5px; color: var(--text);
+}
+.server-user-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.server-user-tag { margin-left: 6px; font-size: 10.5px; font-weight: 700; color: #ffb38a; }
+.server-user-row .btn { flex: none; }
 
 /* Custom font menu */
 .font-select { position: relative; }

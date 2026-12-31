@@ -109,7 +109,9 @@ https://veena-pi.<your-tailnet>.ts.net/
 
 If Tailscale asks you to enable HTTPS certificates, open the link it shows, enable HTTPS in the admin console, and run the command again. `--bg` keeps the rule active after reboots.
 
-Open the printed URL on any device that has Tailscale connected. The Veena player opens. The website has no login page: anyone who can reach the URL on your tailnet can use it, so keep the tailnet private.
+Open the printed URL on any device that has Tailscale connected. The Veena player opens. The server creates an **admin** user automatically with no password. You are signed in as **admin** right away. Open **More → Server settings** and set an admin password before other people can reach the server.
+
+After the admin has a password, each device asks for the user name and password on its first visit. Each user has a separate library. If you update from an older Veena version, your existing library is moved into the **admin** user automatically and the admin starts without a password.
 
 Useful commands:
 
@@ -136,7 +138,8 @@ Then open `http://<pi-tailscale-ip>:8787` on a device with Tailscale connected. 
 - **Playlists, queue, Recap**: the controls work the same as in the extension. Open **Veena Recap** from the bottom of the sidebar.
 - **Move your extension library**: in the extension player, click **Export**. In the website, click **Import** and choose the file. **Merge with my library** is the default; choose **Replace all data** only when you want to overwrite the website library.
 - **Add media from pages**: use the browser extension for the **Add to Veena** buttons on YouTube Music, SoundCloud, Spotify and Mediathek pages. The website has no toolbar button because it runs as a normal web page.
-- **Sync between devices**: playlists, queue and listening history are stored on the Pi, so the same library opens on every device that can reach the URL. Offline media copies are stored in each browser separately.
+- **Sync between devices**: playlists, queue and listening history are stored on the Pi for each user, so the same library opens on every device that signs in as that user. Offline media copies are stored in each browser separately.
+- **Users and sign-in**: open **More → Server settings**. The admin can set or change their own password, add users with a user name and a password, and remove users. Each user can change their own password. The admin cannot see user passwords; passwords are stored as hashes on the Pi. Each user has their own playlists, media files and history.
 
 ## 7. Update Veena
 
@@ -150,7 +153,7 @@ Your library stays in the `veena-data` Docker volume across updates.
 
 ## 8. Back up and restore
 
-The whole library is saved in the Docker volume `veena-data` (the file is `/data/state.json` inside the container). Back it up to a file in your home folder:
+Everything is saved in the Docker volume `veena-data`: the user list in `/data/users.json`, sign-in sessions in `/data/sessions.json`, and each user's library and media files in `/data/users/<name>/` (the state file is `/data/users/<name>/state.json`). Back up the whole volume to a file in your home folder:
 
 ```bash
 cd ~/veena
@@ -180,11 +183,15 @@ You can also use **Export** and **Import** in the player for a JSON backup.
 - **Search returns errors**: the Pi needs internet access for search. Test with `curl -I https://music.youtube.com`. Spotify changes its web-player signing secret from time to time; update the project and rebuild if Spotify search stops working.
 - **A YouTube item does not play**: some videos block embedding or are region-locked. Open the item on YouTube instead. Using HTTPS through Tailscale Serve is recommended for embedded players.
 - **Docker build fails on an old Pi or a 32-bit system**: use a Pi 4 or newer with 64-bit Raspberry Pi OS (`uname -m` must show `aarch64`).
+- **The page asks for a user name and password**: the admin has set a password. Sign in as **admin** with that password, or with a user name and password that the admin added under **More → Server settings**.
 - **Logs**: run `docker compose logs -f --tail=100` in `~/veena`.
-- **Reset everything**: `docker compose down -v` stops the website and deletes the `veena-data` volume, including all playlists and history. This cannot be undone.
+- **Reset everything**: `docker compose down -v` stops the website and deletes the `veena-data` volume, including all users, playlists and history. This cannot be undone.
 
 ## Security notes
 
-- Do not run `tailscale funnel` for this website unless you add your own authentication. Funnel publishes the site to the public internet. The built-in server has no login screen.
-- Keep the data volume and backups private; they contain your playlists and listening history.
+- The server supports multiple users and a sign-in screen. A fresh server (and an upgraded server) has an **admin** user with no password. Set an admin password in **More → Server settings** right away. While the admin has no password, anyone who can reach the URL can use the admin account.
+- Do not run `tailscale funnel` unless you want the server on the public internet. Set an admin password first, and keep the tailnet private when possible.
+- Passwords are stored as scrypt hashes on the Pi. The admin can add and remove users but cannot see user passwords. A user who forgets a password cannot recover it; remove the user and add it again.
+- Each user has a separate library and media folder. The admin cannot read other users' libraries in the player or in **Server settings**.
+- Keep the data volume and backups private; they contain your playlists, listening history and user list.
 - The website does not depend on Brave or on Brave Playlist. It only uses the open source code in this repository.

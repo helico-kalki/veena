@@ -8,8 +8,10 @@ import path from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { createCore } from '../extension/core_glue.js';
 import { createStore } from './core-store.mjs';
 import { createSearch } from './search.mjs';
+import { createAuth } from './auth.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const extDir = path.join(root, 'extension');
@@ -17,7 +19,6 @@ const webDir = path.join(root, 'web');
 const port = process.env.VEENA_PORT !== undefined && process.env.VEENA_PORT !== '' ? Number(process.env.VEENA_PORT) : 8787;
 const host = process.env.VEENA_HOST || '0.0.0.0';
 const dataDir = path.resolve(process.env.VEENA_DATA_DIR || path.join(root, 'data'));
-const mediaDir = path.join(dataDir, 'media');
 const MAX_MEDIA_BYTES = 1024 * 1024 * 1024;
 const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'opus', 'ogg', 'oga', 'flac', 'm4a', 'aac', 'weba']);
 const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'm4v', 'mov']);
@@ -78,21 +79,41 @@ const MIME_DIRS = [
   ['/icons/', path.join(extDir, 'icons')],
 ];
 
-const store = await createStore({ dataDir, wasmPath: path.join(extDir, 'core.wasm') });
-const search = createSearch(store.call);
+const auth = await createAuth({ dataDir });
+const wasmPath = path.join(extDir, 'core.wasm');
+const searchCore = await createCore(await fsp.readFile(wasmPath));
+const search = createSearch((op, data) => searchCore.call(op, data));
+
+// One library store per user, created on first use.
+const userStores = new Map();
+function userKey(user) {
+  return String(user?.name || '').trim().toLowerCase();
+}
+async function getUserStore(user) {
+  const key = userKey(user);
+  if (!userStores.has(key)) {
+    const promise = createStore({ dataDir: auth.userDir(user), wasmPath }).then((userStore) => {
+      userStore.onStateChanged = (state, reason) => broadcastState(key, state, reason);
+      return userStore;
+    });
+    promise.catch(() => userStores.delete(key));
+    userStores.set(key, promise);
+  }
+  return userStores.get(key);
+}
 
 // ---------------------------------------------------------------------------
 // Server-Sent Events: push state changes to open pages
 // ---------------------------------------------------------------------------
 
-const sseClients = new Set();
-// Latest playback position reported by an open player page. This is kept in
-// memory only so the CLI and other clients can show the current song time.
-let playbackReport = null;
+// Event streams and playback reports are per user.
+const sseClients = new Map();
+const playbackReports = new Map();
 
-function broadcastState(state, reason) {
+function broadcastState(targetUser, state, reason) {
   const payload = JSON.stringify({ state, reason });
-  for (const res of sseClients) {
+  for (const [res, clientUser] of sseClients) {
+    if (clientUser !== targetUser) continue;
     try {
       res.write(`event: state\ndata: ${payload}\n\n`);
     } catch {
@@ -101,10 +122,20 @@ function broadcastState(state, reason) {
   }
 }
 
-store.onStateChanged = broadcastState;
+function dropUserStreams(targetUser) {
+  for (const [res, clientUser] of sseClients) {
+    if (clientUser !== targetUser) continue;
+    sseClients.delete(res);
+    try {
+      res.end();
+    } catch {
+      // ignore
+    }
+  }
+}
 
 setInterval(() => {
-  for (const res of sseClients) {
+  for (const res of sseClients.keys()) {
     try {
       res.write(': ping\n\n');
     } catch {
@@ -168,7 +199,7 @@ function mediaError(message, status = 400) {
   return Object.assign(new Error(message), { status });
 }
 
-async function handleMediaUpload(req, res) {
+async function handleMediaUpload(req, res, user) {
   res.setHeader('Access-Control-Allow-Origin', '*' );
   const parsedUrl = new URL(req.url || '/', 'http://localhost');
   const originalName = path.basename(String(parsedUrl.searchParams.get('name') || 'audio').replace(/\\/g, '/')).slice(0, 240);
@@ -182,6 +213,7 @@ async function handleMediaUpload(req, res) {
     throw mediaError('The file is too large. The maximum size is 1 GB.', 413);
   }
   const id = `${randomBytes(8).toString('hex')}.${ext}`;
+  const mediaDir = path.join(auth.userDir(user), 'media');
   await fsp.mkdir(mediaDir, { recursive: true });
   const finalPath = path.join(mediaDir, id);
   const tempPath = `${finalPath}.part`;
@@ -214,7 +246,7 @@ async function handleMediaUpload(req, res) {
   });
 }
 
-async function serveMedia(req, res, pathname) {
+async function serveMedia(req, res, pathname, user) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   let name = '';
   try {
@@ -226,7 +258,7 @@ async function serveMedia(req, res, pathname) {
     sendJson(res, 404, { error: 'Not found.' });
     return;
   }
-  const filePath = path.join(mediaDir, name);
+  const filePath = path.join(auth.userDir(user), 'media', name);
   let stat;
   try {
     stat = await fsp.stat(filePath);
@@ -336,23 +368,170 @@ async function serveStatic(req, res, pathname) {
 // API
 // ---------------------------------------------------------------------------
 
-async function handleApi(req, res, pathname) {
+function requestToken(req, parsedUrl) {
+  const header = req.headers.authorization;
+  if (typeof header === 'string') {
+    const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+    if (match) return match[1].trim();
+  }
+  const queryToken = parsedUrl.searchParams.get('token');
+  return queryToken ? queryToken.trim() : '';
+}
+
+function resolveRequestUser(req, parsedUrl) {
+  const token = requestToken(req, parsedUrl);
+  if (token) {
+    const user = auth.authenticateToken(token);
+    if (user) return { user, token, implicit: false };
+    if (!auth.adminHasPassword()) {
+      const admin = auth.adminUser();
+      if (admin) return { user: admin, token: '', implicit: true };
+    }
+    throw Object.assign(new Error('Your session has expired. Sign in again.'), {
+      status: 401,
+      code: 'auth:required',
+    });
+  }
+  // Until the admin sets a password, the server stays open like before.
+  if (!auth.adminHasPassword()) {
+    const admin = auth.adminUser();
+    if (admin) return { user: admin, token: '', implicit: true };
+  }
+  throw Object.assign(new Error('Sign in required.'), { status: 401, code: 'auth:required' });
+}
+
+async function handleApi(req, res, parsedUrl) {
+  const pathname = parsedUrl.pathname;
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    });
+    res.end();
+    return;
+  }
+
   if (pathname === '/api/health' && req.method === 'GET') {
-    sendJson(res, 200, { ok: true, app: 'veena' });
+    sendJson(res, 200, { ok: true, app: 'veena', authRequired: auth.adminHasPassword() });
+    return;
+  }
+
+  if (pathname === '/api/auth/login') {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'Method not allowed.' });
+      return;
+    }
+    const body = await readJson(req, 64 * 1024);
+    const user = auth.verifyLogin(body?.username, body?.password ?? '');
+    if (!user) {
+      throw Object.assign(new Error('Wrong user name or password.'), { status: 401 });
+    }
+    const token = await auth.createSession(user);
+    sendJson(res, 200, { ok: true, token, user: auth.publicUser(user) });
+    return;
+  }
+
+  if (pathname === '/api/auth/logout') {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'Method not allowed.' });
+      return;
+    }
+    const token = requestToken(req, parsedUrl);
+    if (token) await auth.logoutToken(token);
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  if (pathname === '/api/auth/me') {
+    if (req.method !== 'GET') {
+      sendJson(res, 405, { error: 'Method not allowed.' });
+      return;
+    }
+    const token = requestToken(req, parsedUrl);
+    let user = token ? auth.authenticateToken(token) : null;
+    if (!user && !auth.adminHasPassword()) user = auth.adminUser();
+    sendJson(res, 200, {
+      ok: true,
+      authenticated: Boolean(user),
+      user: user ? auth.publicUser(user) : null,
+      authRequired: auth.adminHasPassword(),
+    });
+    return;
+  }
+
+  const resolved = resolveRequestUser(req, parsedUrl);
+  const user = resolved.user;
+
+  if (pathname === '/api/auth/password') {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'Method not allowed.' });
+      return;
+    }
+    const body = await readJson(req, 64 * 1024);
+    await auth.changePassword(user, String(body?.currentPassword ?? ''), String(body?.newPassword ?? ''));
+    await auth.invalidateSessions(user, resolved.token);
+    let newToken = '';
+    if (!resolved.token) newToken = await auth.createSession(user);
+    sendJson(res, 200, {
+      ok: true,
+      user: auth.publicUser(user),
+      ...(newToken ? { token: newToken } : {}),
+    });
+    return;
+  }
+
+  if (pathname === '/api/auth/users') {
+    if (!user.isAdmin) {
+      throw Object.assign(new Error('Only the admin can manage users.'), { status: 403 });
+    }
+    if (req.method === 'GET') {
+      sendJson(res, 200, { ok: true, users: auth.listUsers() });
+      return;
+    }
+    if (req.method === 'POST') {
+      if (!auth.adminHasPassword()) {
+        throw Object.assign(new Error('Set the admin password first.'), { status: 400 });
+      }
+      const body = await readJson(req, 64 * 1024);
+      const created = await auth.addUser(body?.username, body?.password);
+      sendJson(res, 200, { ok: true, user: auth.publicUser(created), users: auth.listUsers() });
+      return;
+    }
+    sendJson(res, 405, { error: 'Method not allowed.' });
+    return;
+  }
+
+  if (pathname.startsWith('/api/auth/users/')) {
+    if (!user.isAdmin) {
+      throw Object.assign(new Error('Only the admin can manage users.'), { status: 403 });
+    }
+    if (req.method !== 'DELETE') {
+      sendJson(res, 405, { error: 'Method not allowed.' });
+      return;
+    }
+    let name = '';
+    try {
+      name = decodeURIComponent(pathname.slice('/api/auth/users/'.length));
+    } catch {
+      throw Object.assign(new Error('Invalid user name.'), { status: 400 });
+    }
+    const removed = await auth.removeUser(name, user);
+    const key = userKey(removed);
+    userStores.delete(key);
+    playbackReports.delete(key);
+    dropUserStreams(key);
+    sendJson(res, 200, { ok: true, users: auth.listUsers() });
     return;
   }
 
   if (pathname === '/api/playback') {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204);
-      res.end();
-      return;
-    }
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    const key = userKey(user);
     if (req.method === 'GET') {
-      sendJson(res, 200, { playback: playbackReport });
+      sendJson(res, 200, { playback: playbackReports.get(key) || null });
       return;
     }
     if (req.method === 'POST') {
@@ -362,7 +541,7 @@ async function handleApi(req, res, pathname) {
         const n = Number(value);
         return Number.isFinite(n) ? Math.max(0, Math.min(max, n)) : 0;
       };
-      playbackReport = itemId
+      const report = itemId
         ? {
             itemId,
             position: num(body?.position, 86400),
@@ -371,30 +550,22 @@ async function handleApi(req, res, pathname) {
             updatedAt: Date.now(),
           }
         : null;
-      sendJson(res, 200, { ok: true, playback: playbackReport });
+      if (report) playbackReports.set(key, report);
+      else playbackReports.delete(key);
+      sendJson(res, 200, { ok: true, playback: report });
       return;
     }
     sendJson(res, 405, { error: 'Method not allowed.' });
     return;
   }
 
-  if (pathname === '/api/media' && req.method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
-    });
-    res.end();
-    return;
-  }
-
   if (pathname === '/api/media' && req.method === 'POST') {
-    await handleMediaUpload(req, res);
+    await handleMediaUpload(req, res, user);
     return;
   }
 
   if (pathname.startsWith('/api/media/') && (req.method === 'GET' || req.method === 'HEAD')) {
-    await serveMedia(req, res, pathname);
+    await serveMedia(req, res, pathname, user);
     return;
   }
 
@@ -406,7 +577,8 @@ async function handleApi(req, res, pathname) {
       'X-Accel-Buffering': 'no',
     });
     res.write('retry: 3000\n\n');
-    sseClients.add(res);
+    const key = userKey(user);
+    sseClients.set(res, key);
     req.on('close', () => sseClients.delete(res));
     return;
   }
@@ -428,7 +600,8 @@ async function handleApi(req, res, pathname) {
       return;
     }
     const data = body?.data && typeof body.data === 'object' && !Array.isArray(body.data) ? body.data : {};
-    const result = await store.runOp(op, data);
+    const userStore = await getUserStore(user);
+    const result = await userStore.runOp(op, data);
     sendJson(res, 200, result);
     return;
   }
@@ -454,17 +627,18 @@ async function handleApi(req, res, pathname) {
 }
 
 const server = http.createServer(async (req, res) => {
-  let pathname = '/';
+  let parsedUrl;
   try {
-    pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    parsedUrl = new URL(req.url || '/', 'http://localhost');
   } catch {
     sendJson(res, 400, { error: 'Bad request.' });
     return;
   }
+  const pathname = parsedUrl.pathname;
 
   try {
     if (pathname.startsWith('/api/')) {
-      await handleApi(req, res, pathname);
+      await handleApi(req, res, parsedUrl);
       return;
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -475,7 +649,9 @@ const server = http.createServer(async (req, res) => {
   } catch (err) {
     const status = Number(err?.status) || 400;
     if (!res.headersSent) {
-      sendJson(res, status, { error: err?.message || 'Request failed.' });
+      const payload = { error: err?.message || 'Request failed.' };
+      if (err?.code) payload.code = err.code;
+      sendJson(res, status, payload);
     } else {
       res.end();
     }

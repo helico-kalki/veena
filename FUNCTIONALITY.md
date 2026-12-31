@@ -12,6 +12,7 @@ This file holds the full feature details, usage notes, architecture, build comma
 - Playlist groups: create groups with the folder button above the playlist list, drag playlists onto a group header or use **Move to group** in the playlist right-click menu, then collapse, expand, rename or delete groups. Groups can be added inside other groups to any depth: use **New subgroup…** or **Move group to…** in the group right-click menu, or drag a group onto another group. A subgroup shows inside its parent group. Drag a group onto the top or bottom edge of a group, onto an ungrouped playlist, or onto the empty area below the list to move it out to the top level. Ungrouped playlists and groups share one sidebar order, and you can drag either kind to sort them independently of their type. Deleting a group keeps its playlists in the library and moves its subgroups up one level. Adding items or importing playlists never changes the playlist that is open in the player.
 - Duplicate and copy playlists: right-click a playlist and choose **Duplicate playlist** to create an independent copy with the same tracks in the same group, or **Copy playlist** to copy its name, track list and links to the clipboard.
 - No server needed: Veena runs locally in the browser extension by default, with all data in this browser. Open **Settings → Server** and keep **Local only** to use it without any server. To share one library between devices, choose **Server**, enter your self-hosted Veena server URL and connect; you can switch back to local mode at any time.
+- Server users and sign-in: the self-hosted server keeps a separate library and media folder for each user. A fresh server, and a server updated from an older version (which moves the old library into **admin**), always has an **admin** user with no password. Under **Settings → Server**, which is shared by every app, the admin can set or change their own password, add users with only a user name and a password, and remove users. Each user can change their own password. Passwords are stored as scrypt hashes and the admin cannot see them. When the admin has a password, each device asks for the user name and password on its first visit. While the admin has no password, the server stays open like before.
 - Recommendations and **My radio**: start **My radio** in the sidebar for an endless mix of your library, frequent tracks and new suggestions. Use the **Autoplay recommendations** switch in the Playback sidebar to turn automatic recommendations after a playlist ends on or off. Tracks, playlists and playlist groups have **Exclude ... from My radio** / **Include ... in My radio** in their right-click menus.
 - Added-state indicators: the toolbar badge shows `✓` with the title **Veena — already added to Veena** when the page media is in your library, or `+` with **Veena — not added to Veena** when it is not. In-page add buttons change from **Add ... to Veena** to **Already added to Veena** (or **Playlist already added**), and the popup page card and playlist rows show **Already added** / **Not added** instead of song counts.
 - Playlist pictures: use **Edit picture** or right-click a playlist and choose **Change picture**. Pick an image file (it is cropped to a square and saved locally) or paste an image link, then save or remove it.
@@ -58,7 +59,7 @@ See [docs/apps.md](docs/apps.md) for server setup, widget sizes, installation an
 
 ### Website (self-hosted)
 
-The website lives in `server/` and `web/`. It reuses the extension's player, recap, styles, fonts, icons and `core.wasm`. The Rust core runs on the server, the library is saved to `/data/state.json`, and external search is proxied by the server so the browser has no CORS problems. The extension is not changed by the website and stays a separate tool; move a library between them with **Export** and **Import**.
+The website lives in `server/` and `web/`. It reuses the extension's player, recap, styles, fonts, icons and `core.wasm`. The Rust core runs on the server, each user's library is saved to `/data/users/<name>/state.json` with media in `/data/users/<name>/media/`, the user list is in `/data/users.json`, and external search is proxied by the server so the browser has no CORS problems. On an update from an older version, `/data/state.json` and `/data/media` are moved into the **admin** user. The extension is not changed by the website and stays a separate tool; move a library between them with **Export** and **Import**.
 
 The website is also a Progressive Web App (PWA). Open the server address over HTTP(S) on a secure origin, then install it from the browser menu or **More → Install Veena**. On iPhone and iPad Safari, use **Share → Add to Home Screen**. A service worker (`web/sw.js`) caches the app shell for offline opening; the library and playback still need the server.
 
@@ -88,8 +89,8 @@ The step-by-step guide for a Raspberry Pi with Docker and Tailscale is in [docs/
 How the website differs from the extension:
 
 - Add music with the Search button (type to search, click a result to play it now, or click `+` to add it to a playlist), or with **Import** from an extension export. There is no toolbar button or in-page **Add to Veena** button on the website; use the extension for those.
-- Playlists, queue, settings and listening history live on the server, so every device that opens the website sees the same library. Offline media copies stay in each browser's IndexedDB.
-- There is no login screen. Keep the site on your Tailscale network; do not publish it with `tailscale funnel` unless you add authentication.
+- Playlists, queue, settings and listening history live on the server for each user, so every device that signs in as that user sees the same library. Offline media copies stay in each browser's IndexedDB.
+- Sign-in: a fresh server starts with the **admin** user and no password. Set an admin password in **More → Server settings**; after that, devices ask for the user name and password. Keep the site on your Tailscale network and set the admin password before you publish it with `tailscale funnel`.
 
 ## How to use
 
@@ -132,8 +133,9 @@ web/
   ui-shared.js          Website adapter and PWA service worker registration
   sw.js                 PWA service worker: caches the app shell for offline use
 server/
-  server.mjs            Website server: static files, PWA manifest/service worker, /api/core, /api/search, SSE state events
-  core-store.mjs        Owns the WASM core, serializes operations, saves /data/state.json
+  server.mjs            Website server: static files, PWA manifest/service worker, /api/core, /api/search, /api/auth/*, per-user SSE state events
+  auth.mjs              Users, scrypt password hashes, sessions and legacy data migration to admin
+  core-store.mjs        Owns the WASM core, serializes operations, saves /data/users/<name>/state.json
   search.mjs            External search providers (YouTube Music, Spotify, SoundCloud, Deezer, ARD/ZDF)
 docs/
   raspberry-pi.md       Tutorial: website on a Raspberry Pi with Docker and Tailscale

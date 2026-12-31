@@ -3,12 +3,13 @@
 // a running Veena server with one-shot commands.
 // Usage: veena [--server URL] [--json] <command> [arguments]
 
+import readline from 'node:readline';
 import { startLocalServer } from './local-server.js';
 import {
   CliError, DEFAULT_SERVER, SOURCES, clearServerUrl, currentEntry, descendantGroupIds, findGroup,
   findItem, findPlaylist, fmtTime, groupPathLabel, groupTree, healthCheck, importFile, itemLine,
-  makeClient, norm, normalizeServerUrl, playbackTime, queueEntries, saveServerUrl,
-  savedServerUrl, searchLibrary,
+  loginServer, logoutServer, makeClient, norm, normalizeServerUrl, playbackTime, queueEntries,
+  saveServerUrl, savedServerUrl, searchLibrary,
 } from './shared.js';
 
 const VERSION = '0.1.0';
@@ -22,6 +23,7 @@ Usage:
 
 Options:
   --server <url>   Veena server URL (default: $VEENA_URL, saved server, or ${DEFAULT_SERVER})
+  --password <pw>  Password for “veena login” (default: prompt or $VEENA_PASSWORD)
   --json           Print JSON output (one-shot commands)
   -h, --help       Show this help
   -v, --version    Show the version
@@ -34,6 +36,8 @@ local library. "veena connect <url>" saves a server for later commands.
 Server:
   connect <url>                       Check and save a Veena server URL
   disconnect                          Remove the saved server URL
+  login <username> [--password <pw>]  Sign in to the saved server (admin starts without a password)
+  logout                              Sign out of the saved server
 
 Library:
   playlists [--group <group>]         List playlists (--group includes its subgroups)
@@ -77,6 +81,7 @@ function parseArgs(argv) {
     index: null,
     group: null,
     playlist: null,
+    password: null,
     library: false,
     replace: false,
   };
@@ -97,7 +102,7 @@ function parseArgs(argv) {
       options.library = true;
     } else if (arg === '--replace') {
       options.replace = true;
-    } else if (arg === '--server' || arg === '--url' || arg === '--source' || arg === '--limit' || arg === '--index' || arg === '--group' || arg === '--playlist') {
+    } else if (arg === '--server' || arg === '--url' || arg === '--source' || arg === '--limit' || arg === '--index' || arg === '--group' || arg === '--playlist' || arg === '--password') {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith('--')) throw new CliError(`Option ${arg} needs a value.`);
       i += 1;
@@ -524,6 +529,44 @@ function cmdDisconnect() {
     : 'No saved server connection.\n');
 }
 
+function askPassword(prompt) {
+  return new Promise((resolve) => {
+    if (!process.stdin.isTTY) {
+      resolve('');
+      return;
+    }
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+    const write = rl._writeToOutput.bind(rl);
+    rl._writeToOutput = (text) => {
+      if (/[\r\n]/.test(text)) write(text);
+      else process.stdout.write('*');
+    };
+    process.stdout.write(prompt);
+    rl.question('', (answer) => {
+      rl.close();
+      process.stdout.write('\n');
+      resolve(answer);
+    });
+  });
+}
+
+async function cmdLogin(options, positional) {
+  const username = positional.slice(1).join(' ').trim();
+  if (!username) throw new CliError('Give a user name: “veena login <username>”.');
+  let password = options.password;
+  if (password == null) {
+    if (process.env.VEENA_PASSWORD !== undefined) password = process.env.VEENA_PASSWORD;
+    else password = await askPassword('Password: ');
+  }
+  const res = await loginServer(options.server, username, password);
+  process.stdout.write(`Signed in as ${res?.user?.name || username} on ${options.server}.\n`);
+}
+
+async function cmdLogout(options) {
+  await logoutServer(options.server);
+  process.stdout.write('Signed out.\n');
+}
+
 // Open the interactive terminal app. No configuration is needed: a running
 // Veena server is used when present, otherwise a private local server starts.
 async function launchTui(options) {
@@ -604,6 +647,12 @@ async function main() {
         break;
       case 'disconnect':
         cmdDisconnect();
+        break;
+      case 'login':
+        await cmdLogin(options, positional);
+        break;
+      case 'logout':
+        await cmdLogout(options);
         break;
       case 'playlists':
         await cmdPlaylists(client, options);

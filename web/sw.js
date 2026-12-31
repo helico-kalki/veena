@@ -1,6 +1,6 @@
 // Veena PWA service worker: keeps the app shell available offline.
 // API calls and live state events always go to the network.
-const CACHE = 'veena-shell-v1';
+const CACHE = 'veena-shell-v2';
 const ASSETS = [
   '/',
   '/index.html',

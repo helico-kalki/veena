@@ -23,13 +23,49 @@ export {
   applyAppearance,
 } from '/shared-ui.js';
 
-async function requestJson(url, body) {
+const AUTH_TOKEN_KEY = 'veena_server_token_v1';
+
+// Kept in localStorage so reloads and native WebViews stay signed in.
+export function mediaAuthToken() {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function storeAuthToken(token) {
+  const value = String(token || '');
+  try {
+    if (value) localStorage.setItem(AUTH_TOKEN_KEY, value);
+    else localStorage.removeItem(AUTH_TOKEN_KEY);
+  } catch {
+    // Storage can be disabled; the session still works for this page.
+  }
+  try {
+    window.VeenaNative?.setAuthToken?.(value);
+  } catch {
+    // Native bridges are optional.
+  }
+}
+
+function authHeaders(extra = {}) {
+  const headers = { ...extra };
+  const token = mediaAuthToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+async function requestJson(url, body, options = {}) {
+  const method = options.method || (body === undefined ? 'GET' : 'POST');
+  const headers = authHeaders({ Accept: 'application/json' });
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
   let res;
   try {
     res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body ?? {}),
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body ?? {}),
     });
   } catch {
     throw new Error('The Veena server is not reachable. Check that it is running.');
@@ -41,7 +77,10 @@ async function requestJson(url, body) {
     payload = null;
   }
   if (!res.ok || (payload && typeof payload.error === 'string')) {
-    throw new Error((payload && payload.error) || `The Veena server returned ${res.status}.`);
+    const err = new Error((payload && payload.error) || `The Veena server returned ${res.status}.`);
+    err.status = res.status;
+    if (payload?.code) err.code = payload.code;
+    throw err;
   }
   return payload;
 }
@@ -56,7 +95,7 @@ export async function uploadMediaFile(file) {
   try {
     res = await fetch(`/api/media?name=${encodeURIComponent(file.name)}`, {
       method: 'POST',
-      headers: { 'Content-Type': file.type || 'application/octet-stream', Accept: 'application/json' },
+      headers: authHeaders({ 'Content-Type': file.type || 'application/octet-stream', Accept: 'application/json' }),
       body: file,
     });
   } catch {
@@ -69,9 +108,60 @@ export async function uploadMediaFile(file) {
     payload = null;
   }
   if (!res.ok || !payload?.url) {
-    throw new Error(payload?.error || `Upload failed (${res.status}).`);
+    const err = new Error(payload?.error || `Upload failed (${res.status}).`);
+    err.status = res.status;
+    if (payload?.code) err.code = payload.code;
+    throw err;
   }
   return payload;
+}
+
+// ---------------------------------------------------------------------------
+// Server users and sign-in (website, PWA and native WebViews)
+// ---------------------------------------------------------------------------
+
+export async function getAuthState() {
+  const res = await requestJson('/api/auth/me', undefined, { method: 'GET' });
+  return {
+    authenticated: Boolean(res?.authenticated),
+    user: res?.user || null,
+    authRequired: Boolean(res?.authRequired),
+  };
+}
+
+export async function loginServer(username, password) {
+  const res = await requestJson('/api/auth/login', { username, password });
+  if (res?.token) storeAuthToken(res.token);
+  return res;
+}
+
+export async function logoutServer() {
+  try {
+    await requestJson('/api/auth/logout', {}, { method: 'POST' });
+  } catch {
+    // Signing out locally is enough when the server is unreachable.
+  }
+  storeAuthToken('');
+  return { ok: true };
+}
+
+export async function changeServerPassword(currentPassword, newPassword) {
+  const res = await requestJson('/api/auth/password', { currentPassword, newPassword });
+  if (res?.token) storeAuthToken(res.token);
+  return res;
+}
+
+export async function listServerUsers() {
+  const res = await requestJson('/api/auth/users', undefined, { method: 'GET' });
+  return Array.isArray(res?.users) ? res.users : [];
+}
+
+export async function addServerUser(username, password) {
+  return requestJson('/api/auth/users', { username, password });
+}
+
+export async function removeServerUser(username) {
+  return requestJson(`/api/auth/users/${encodeURIComponent(username)}`, undefined, { method: 'DELETE' });
 }
 
 export async function send(msg) {
@@ -190,7 +280,8 @@ export function onStateChanged(callback) {
   let reconnecting = false;
 
   const connect = () => {
-    source = new EventSource('/api/events');
+    const token = mediaAuthToken();
+    source = new EventSource(token ? `/api/events?token=${encodeURIComponent(token)}` : '/api/events');
     source.addEventListener('state', (ev) => {
       try {
         const msg = JSON.parse(ev.data);

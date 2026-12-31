@@ -186,7 +186,11 @@ export function onStateChanged(callback) {
 
 export async function coreCall(op, data = {}) {
   const res = await chrome.runtime.sendMessage({ type: 'core:call', op, data });
-  if (res && res.error) throw new Error(res.error);
+  if (res && res.error) {
+    const err = new Error(res.error);
+    if (res.code) err.code = res.code;
+    throw err;
+  }
   return res;
 }
 
@@ -210,7 +214,57 @@ export async function getServerInfo() {
     enabled: Boolean(res?.enabled),
     url: res?.url || '',
     servers: Array.isArray(res?.servers) ? res.servers : [],
+    mediaToken: res?.token || '',
   };
+}
+
+export function mediaAuthToken() {
+  return '';
+}
+
+async function serverAuth(action, data = {}) {
+  const res = await chrome.runtime.sendMessage({ type: 'server:auth', action, ...data });
+  if (res?.error) {
+    const err = new Error(res.error);
+    if (res.code) err.code = res.code;
+    throw err;
+  }
+  return res;
+}
+
+export async function getAuthState() {
+  const res = await serverAuth('me');
+  return {
+    authenticated: Boolean(res?.authenticated),
+    user: res?.user || null,
+    authRequired: Boolean(res?.authRequired),
+  };
+}
+
+export async function loginServer(username, password) {
+  const res = await serverAuth('login', { username, password });
+  return res;
+}
+
+export async function logoutServer() {
+  return serverAuth('logout');
+}
+
+export async function changeServerPassword(currentPassword, newPassword) {
+  return serverAuth('changePassword', { currentPassword, newPassword });
+}
+
+export async function listServerUsers() {
+  const res = await serverAuth('users:list');
+  return Array.isArray(res?.users) ? res.users : [];
+}
+
+export async function addServerUser(username, password) {
+  return serverAuth('users:add', { username, password });
+}
+
+export async function removeServerUser(username) {
+  return serverAuth('users:remove', { username });
 }
 
 export async function testServer(url) {
@@ -235,11 +289,13 @@ export async function uploadMediaFile(file) {
   const info = await getServerInfo();
   if (!info?.enabled || !info.url) return null;
   const base = String(info.url).replace(/\/+$/, '');
+  const headers = { 'Content-Type': file.type || 'application/octet-stream', Accept: 'application/json' };
+  if (info.mediaToken) headers.Authorization = `Bearer ${info.mediaToken}`;
   let res;
   try {
     res = await fetch(`${base}/api/media?name=${encodeURIComponent(file.name)}`, {
       method: 'POST',
-      headers: { 'Content-Type': file.type || 'application/octet-stream', Accept: 'application/json' },
+      headers,
       body: file,
     });
   } catch {

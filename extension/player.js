@@ -18,6 +18,14 @@ import {
   testServer,
   saveServerConfig,
   uploadMediaFile,
+  mediaAuthToken,
+  getAuthState,
+  loginServer,
+  logoutServer,
+  changeServerPassword,
+  listServerUsers,
+  addServerUser,
+  removeServerUser,
 } from './ui-shared.js';
 
 if (globalThis.browser && !globalThis.chrome) globalThis.chrome = globalThis.browser;
@@ -208,6 +216,7 @@ let pickerItems = null; // tracks waiting for an "Add to playlist" target
 let groupPickerPlaylistId = null;
 let groupPickerGroupId = null;
 let serverInfo = null;
+let serverAuthState = null;
 let settingsServerMode = 'local';
 let mediaBaseUrl = /^https?:$/.test(location.protocol) ? location.origin : '';
 
@@ -297,6 +306,15 @@ function isLocalMediaItem(item) {
 
 // Turn a server media path such as /api/media/<id> into a full URL. Extension
 // pages run on chrome-extension://, so they use the connected server URL.
+function currentMediaToken() {
+  if (serverInfo?.platform === 'extension') return serverInfo?.mediaToken || '';
+  try {
+    return mediaAuthToken() || '';
+  } catch {
+    return '';
+  }
+}
+
 function mediaAbsoluteUrl(value) {
   const raw = String(value || '');
   if (/^https?:\/\//i.test(raw)) return raw;
@@ -304,7 +322,11 @@ function mediaAbsoluteUrl(value) {
   let base = mediaBaseUrl;
   if (!base && serverInfo?.enabled && serverInfo?.url) base = String(serverInfo.url);
   base = String(base || '').replace(/\/+$/, '');
-  return /^https?:\/\//i.test(base) ? `${base}${raw}` : '';
+  if (!/^https?:\/\//i.test(base)) return '';
+  let full = `${base}${raw}`;
+  const token = currentMediaToken();
+  if (token) full += `${full.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
+  return full;
 }
 
 function offlineSourceUrl(item) {
@@ -2693,9 +2715,12 @@ function reportPlaybackProgress(force = false) {
     playing: Boolean(itemId && state?.queue?.isPlaying),
   };
   try {
+    const headers = { 'Content-Type': 'application/json' };
+    const token = currentMediaToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
     fetch(`${mediaBaseUrl}/api/playback`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(payload),
       keepalive: true,
     }).catch(() => {});
@@ -3307,6 +3332,8 @@ async function refreshServerControls() {
     }
     if (hint) hint.textContent = 'Using this Veena server';
     status.textContent = `This page runs on your Veena server${serverInfo.url ? ` (${serverInfo.url})` : ''}. No cloud server is needed. You can also use Veena locally in the browser extension without a server.`;
+    renderServerSaved();
+    refreshServerAuth();
     return;
   }
   const platform = serverInfo.platform || 'extension';
@@ -3334,6 +3361,182 @@ async function refreshServerControls() {
     status.classList.add('ok');
   }
   renderServerSaved();
+  refreshServerAuth();
+}
+
+function setServerAccountStatus(text, kind = '') {
+  const el = $('server-account-status');
+  if (!el) return;
+  el.textContent = text || '';
+  el.classList.remove('error', 'ok');
+  if (kind === 'error') el.classList.add('error');
+  else if (kind === 'ok') el.classList.add('ok');
+}
+
+function renderServerUsers(users) {
+  const listEl = $('server-users-list');
+  if (!listEl) return;
+  const list = (Array.isArray(users) ? users : []).filter((u) => u && typeof u.name === 'string');
+  if (!list.length) {
+    listEl.innerHTML = '<span class="server-note">No users yet.</span>';
+    return;
+  }
+  listEl.innerHTML = list
+    .map((u) => {
+      const tag = u.isAdmin ? '<span class="server-user-tag">Admin</span>' : '';
+      const remove = u.isAdmin
+        ? ''
+        : `<button type="button" class="btn ghost small" data-remove-user="${esc(u.name)}">Remove</button>`;
+      return `<div class="server-user-row"><span class="server-user-name">${esc(u.name)}${tag}</span>${remove}</div>`;
+    })
+    .join('');
+}
+
+async function refreshServerAuth() {
+  const wrap = $('server-account');
+  if (!wrap) return;
+  const connected = Boolean(serverInfo && (serverInfo.platform !== 'extension' || serverInfo.enabled));
+  if (!connected) {
+    wrap.hidden = true;
+    serverAuthState = null;
+    return;
+  }
+  wrap.hidden = false;
+  const loginEl = $('server-login');
+  const signedEl = $('server-signed-in');
+  const head = $('server-account-head');
+  const adminBlock = $('server-admin-block');
+  setServerAccountStatus('');
+  let authState = null;
+  try {
+    authState = await getAuthState();
+  } catch (err) {
+    authState = { authenticated: false, user: null, authRequired: true };
+    setServerAccountStatus(err?.message || 'Could not check the server account.', 'error');
+  }
+  serverAuthState = authState;
+  if (!authState?.authenticated || !authState.user) {
+    if (head) head.textContent = 'Sign in';
+    if (loginEl) loginEl.hidden = false;
+    if (signedEl) signedEl.hidden = true;
+    if (adminBlock) adminBlock.hidden = true;
+    return;
+  }
+  const user = authState.user;
+  if (loginEl) loginEl.hidden = true;
+  if (signedEl) signedEl.hidden = false;
+  if (head) head.textContent = user.isAdmin ? 'Admin account' : 'Your account';
+  const label = $('server-account-user-label');
+  if (label) label.textContent = `Signed in as ${user.name}${user.isAdmin ? ' (admin)' : ''}`;
+  const passLabel = $('server-pass-label');
+  if (passLabel) passLabel.textContent = user.hasPassword ? 'Change password' : 'Set password';
+  const current = $('server-pass-current');
+  if (current) {
+    current.hidden = !user.hasPassword;
+    current.value = '';
+  }
+  const next = $('server-pass-new');
+  if (next) next.value = '';
+  if (adminBlock) adminBlock.hidden = !user.isAdmin;
+  if (user.isAdmin) {
+    try {
+      const users = await listServerUsers();
+      renderServerUsers(users);
+    } catch (err) {
+      setServerAccountStatus(err?.message || 'Could not load users.', 'error');
+    }
+  }
+}
+
+async function serverLoginFromSettings() {
+  const userInput = $('server-login-user');
+  const passInput = $('server-login-pass');
+  const username = userInput?.value.trim() || '';
+  const password = passInput?.value || '';
+  if (!username) {
+    setServerAccountStatus('Enter your user name.', 'error');
+    userInput?.focus();
+    return;
+  }
+  setServerAccountStatus('Signing in…');
+  try {
+    await loginServer(username, password);
+    setServerAccountStatus('Signed in.', 'ok');
+    window.location.reload();
+  } catch (err) {
+    setServerAccountStatus(err?.message || 'Could not sign in.', 'error');
+  }
+}
+
+async function serverLogoutFromSettings() {
+  try {
+    await logoutServer();
+    window.location.reload();
+  } catch (err) {
+    setServerAccountStatus(err?.message || 'Could not sign out.', 'error');
+  }
+}
+
+async function serverChangePasswordFromSettings() {
+  const current = $('server-pass-current');
+  const next = $('server-pass-new');
+  const newPassword = next?.value || '';
+  if (!newPassword) {
+    setServerAccountStatus('Enter a new password.', 'error');
+    next?.focus();
+    return;
+  }
+  setServerAccountStatus('Saving password…');
+  try {
+    const res = await changeServerPassword(!current?.hidden ? current?.value || '' : '', newPassword);
+    if (res?.token) {
+      setServerAccountStatus('Password set.', 'ok');
+      window.location.reload();
+      return;
+    }
+    setServerAccountStatus('Password changed.', 'ok');
+    refreshServerAuth();
+  } catch (err) {
+    setServerAccountStatus(err?.message || 'Could not change the password.', 'error');
+  }
+}
+
+async function serverAddUserFromSettings() {
+  const userInput = $('server-new-user');
+  const passInput = $('server-new-pass');
+  const username = userInput?.value.trim() || '';
+  const password = passInput?.value || '';
+  if (!username || !password) {
+    setServerAccountStatus('Enter a user name and a password.', 'error');
+    (username ? passInput : userInput)?.focus();
+    return;
+  }
+  setServerAccountStatus('Adding user…');
+  try {
+    const res = await addServerUser(username, password);
+    if (userInput) userInput.value = '';
+    if (passInput) passInput.value = '';
+    renderServerUsers(res?.users || (await listServerUsers()));
+    setServerAccountStatus('User added.', 'ok');
+  } catch (err) {
+    setServerAccountStatus(err?.message || 'Could not add the user.', 'error');
+  }
+}
+
+async function serverRemoveUserFromSettings(name) {
+  const ok = await confirmAction({
+    title: 'Remove user',
+    text: `Remove the user “${name}” and their library? This cannot be undone.`,
+    okText: 'Remove',
+  });
+  if (!ok) return;
+  try {
+    const res = await removeServerUser(name);
+    renderServerUsers(res?.users || (await listServerUsers()));
+    setServerAccountStatus('User removed.', 'ok');
+  } catch (err) {
+    setServerAccountStatus(err?.message || 'Could not remove the user.', 'error');
+  }
 }
 
 async function connectServerFromSettings() {
@@ -3373,6 +3576,7 @@ async function connectServerFromSettings() {
     status.textContent = `Connected to ${url}. Your playlists come from this server.`;
     status.classList.add('ok');
     renderServerSaved();
+    refreshServerAuth();
     try {
       const snap = await coreCall('snapshot');
       if (snap?.state) applyState(snap.state);
@@ -3421,6 +3625,7 @@ async function useLocalServerFromSettings() {
       }
     }
     renderServerSaved();
+    refreshServerAuth();
     try {
       const snap = await coreCall('snapshot');
       if (snap?.state) applyState(snap.state);
@@ -6604,6 +6809,27 @@ function bindEvents() {
     if (input) input.value = btn.dataset.serverUrl || '';
     connectServerFromSettings();
   });
+  $('server-login-btn')?.addEventListener('click', serverLoginFromSettings);
+  for (const id of ['server-login-user', 'server-login-pass']) {
+    $(id)?.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter') return;
+      ev.preventDefault();
+      serverLoginFromSettings();
+    });
+  }
+  $('server-logout-btn')?.addEventListener('click', serverLogoutFromSettings);
+  $('server-pass-btn')?.addEventListener('click', serverChangePasswordFromSettings);
+  $('server-add-user-btn')?.addEventListener('click', serverAddUserFromSettings);
+  $('server-new-pass')?.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter') return;
+    ev.preventDefault();
+    serverAddUserFromSettings();
+  });
+  $('server-users-list')?.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-remove-user]');
+    if (!btn) return;
+    serverRemoveUserFromSettings(btn.dataset.removeUser || '');
+  });
   document.addEventListener('pointerdown', (ev) => {
     if (!colorPicker) return;
     if (ev.target?.closest?.('#color-picker') || ev.target?.closest?.('.settings-color-btn')) return;
@@ -7079,6 +7305,12 @@ async function main() {
   setMobileTab('now');
   bindEvents();
   resumeCandidate = readStoredPlayback();
+  try {
+    serverInfo = await getServerInfo();
+    updateMediaBase();
+  } catch {
+    // Server info is optional for local mode.
+  }
 
   onStateChanged((next) => applyState(next));
 
@@ -7087,6 +7319,11 @@ async function main() {
     applyState(snap.state);
   } catch (err) {
     showToast(err?.message || 'Veena could not start.', 'error');
+    if (err?.code === 'auth:required' || err?.status === 401) {
+      openSettingsDialog();
+      setTimeout(() => $('settings-server-section')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 80);
+      setTimeout(() => $('server-login-user')?.focus?.(), 180);
+    }
   }
 
   try {
